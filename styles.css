@@ -1106,3 +1106,8 @@ button, input, select, textarea {
     bottom: 24px;
   }
 }
+
+.weather-link {
+  text-decoration: none;
+}
+

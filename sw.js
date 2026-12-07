@@ -1,4 +1,4 @@
-const CACHE_NAME = 'city-flow-shell-v2';
+const CACHE_NAME = 'city-flow-shell-v3';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -36,8 +36,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   const url = new URL(req.url);
-  // Never intercept or cache Apps Script API responses or cross-origin map tiles.
+  // Never intercept or cache Apps Script API responses, cross-origin map tiles, or the /weather/ PWA scope.
   if (url.origin !== self.location.origin) {
+    return;
+  }
+  if (url.pathname.includes('/weather/')) {
     return;
   }
   if (

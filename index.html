@@ -35,6 +35,19 @@
           <span class="sync-dot" id="sync-dot"></span>
           <span id="sync-label">Demo</span>
         </button>
+        <a href="./weather/" class="icon-btn weather-link" aria-label="Live Weather" title="Live Weather">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2"></path>
+            <path d="M12 20v2"></path>
+            <path d="m4.93 4.93 1.41 1.41"></path>
+            <path d="m17.66 17.66 1.41 1.41"></path>
+            <path d="M2 12h2"></path>
+            <path d="M20 12h2"></path>
+            <path d="m6.34 17.66-1.41 1.41"></path>
+            <path d="m19.07 4.93-1.41 1.41"></path>
+          </svg>
+        </a>
         <button type="button" class="icon-btn" id="add-stop-header-btn" aria-label="Add stop" title="Add stop">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
             <line x1="12" y1="5" x2="12" y2="19"></line>
@@ -104,6 +117,7 @@
           <div class="info-action-row">
             <button type="button" class="primary-btn" id="info-connect-btn">Connect Google Sheet</button>
             <button type="button" class="ghost-btn hidden" id="info-share-btn">Copy Partner Link</button>
+            <a href="./weather/" class="ghost-btn weather-link">Open Live Weather</a>
           </div>
         </div>
       </section>

@@ -18,3 +18,13 @@ A responsive, Wanderlog-style day-by-day travel itinerary app designed for iPhon
 2. Deploy your private Google Apps Script Web App (`Execute as: Me`, `Who has access: Anyone`) backed by your `CITY FLOW` tab and set the `ACCESS_KEY` script property.
 3. Open your GitHub Pages URL on iPhone/iPad Safari, tap the gear icon, paste your `/exec` URL and passcode, tap **Save & Sync**, and tap Safari's **Share -> Add to Home Screen**.
 4. Tap **Copy Partner Share Link** to send a 1-tap setup link to your travel partner.
+
+## Live Weather PWA (`/weather/`)
+
+A dedicated, keyless, shareable weather PWA at `./weather/` focused on maximum live accuracy for current date, GPS location, and saved or City Flow itinerary cities:
+
+- **Multi-Model Weighted Consensus + Spread:** Queries Open-Meteo across Regional High-Res (`best_match`), ECMWF AIFS AI (`ecmwf_aifs025_single`), ECMWF IFS 9km (`ecmwf_ifs`), DWD ICON (`icon_seamless`), and NOAA GFS (`gfs_seamless`), automatically detecting when `best_match` mirrors a global model so it is never double-counted.
+- **Live Ground-Station Observations:** Uses nearest real-time automated station readings from **NEA Singapore** (minute-by-minute temperature, humidity, 5-min rainfall, 2-hr area forecast, and WBGT heat stress) and **US NWS** (`api.weather.gov` observations and active alerts), displaying explicit sensor delta vs model consensus.
+- **15-Minute Nowcast & 10-Day Date Focus:** Sub-hour precipitation bars for the next 2 hours, hourly temperature curve + model spread, UV & US AQI (Open-Meteo Air Quality), and local-timezone 10-day date focus.
+- **City Flow Auto-Import & Credential-Free Share Links:** Automatically imports city coordinates from your local City Flow cache (or live Sheet sync in-browser) while encoding only city names, coordinates, active selection, optional date, and unit (`?c=...&a=...`) in shareable URLs. Never includes Google Sheet URLs or access passcodes.
+

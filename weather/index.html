@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Live Weather - City Flow</title>
+  <meta name="description" content="Live multi-model consensus and ground-station weather for iOS, shareable city by city.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Live Weather">
+  <meta name="theme-color" content="#0B132B">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body data-theme="clear-day">
+  <header class="topbar" id="topbar">
+    <div class="topbar-row">
+      <div class="brand-group">
+        <a href="../" class="icon-btn back-link" aria-label="Back to City Flow" title="Back to City Flow">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 18 9 12 15 6"></polyline>
+          </svg>
+        </a>
+        <div class="brand">
+          <img src="./icon.svg" alt="" class="brand-icon" width="28" height="28">
+          <div class="brand-text">
+            <h1 class="brand-title">Live Weather</h1>
+            <span class="freshness-pill" id="freshness-pill">
+              <span class="freshness-dot" id="freshness-dot"></span>
+              <span id="freshness-label">Loading...</span>
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <button type="button" class="pill-btn unit-btn" id="unit-toggle-btn" aria-label="Toggle temperature unit" title="Toggle Celsius or Fahrenheit">°C</button>
+        <button type="button" class="icon-btn" id="compare-btn" aria-label="Compare cities" title="Compare cities">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+            <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+            <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+            <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+          </svg>
+        </button>
+        <button type="button" class="icon-btn" id="share-btn" aria-label="Share weather link" title="Share weather link">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path>
+            <polyline points="16 6 12 2 8 6"></polyline>
+            <line x1="12" y1="2" x2="12" y2="15"></line>
+          </svg>
+        </button>
+        <button type="button" class="icon-btn" id="refresh-btn" aria-label="Refresh weather" title="Refresh weather">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="city-bar">
+      <div class="city-pills" id="city-pills" role="tablist" aria-label="Locations"></div>
+    </div>
+  </header>
+
+  <main class="page-shell">
+    <div class="banner shared-banner hidden" id="shared-banner" role="status">
+      <div class="banner-copy">
+        <strong>Shared City View</strong>
+        <span>Viewing cities from this link without overwriting your saved list.</span>
+      </div>
+      <div class="banner-actions">
+        <button type="button" class="glass-btn small-btn" id="save-shared-btn">Save Cities</button>
+        <button type="button" class="glass-btn subtle-btn small-btn" id="dismiss-shared-btn">My Cities</button>
+      </div>
+    </div>
+
+    <div class="banner gps-banner hidden" id="gps-banner" role="status">
+      <div class="banner-copy">
+        <strong id="gps-banner-title">Current Location Needed</strong>
+        <span id="gps-banner-desc">Allow iOS Location access for hyperlocal station readings, or pick any city.</span>
+      </div>
+      <div class="banner-actions">
+        <button type="button" class="glass-btn small-btn" id="locate-btn">Use My Location</button>
+        <button type="button" class="glass-btn subtle-btn small-btn" id="pick-city-fallback-btn">Cities</button>
+      </div>
+    </div>
+
+    <div class="banner alerts-banner hidden" id="alerts-banner" role="alert"></div>
+
+    <div class="weather-workspace" id="weather-workspace">
+      <div class="col-primary">
+        <section class="card hero-card" id="hero-card" aria-label="Current weather">
+          <div class="hero-head">
+            <div class="hero-place">
+              <h2 class="hero-city" id="hero-city">Loading...</h2>
+              <p class="hero-sub" id="hero-sub"></p>
+              <p class="hero-clock" id="hero-clock"></p>
+            </div>
+            <span class="source-pill" id="hero-source-pill">Consensus</span>
+          </div>
+
+          <div class="hero-main">
+            <div class="hero-temp-wrap">
+              <div class="hero-temp" id="hero-temp">--°</div>
+              <div class="hero-cond-stack">
+                <div class="hero-condition" id="hero-condition">Fetching live models...</div>
+                <div class="hero-station-note hidden" id="hero-station-note"></div>
+                <div class="hero-meta" id="hero-meta"></div>
+              </div>
+            </div>
+            <div class="hero-icon" id="hero-icon" aria-hidden="true"></div>
+          </div>
+
+          <div class="accuracy-strip" id="accuracy-strip">
+            <div class="accuracy-line hidden" id="sensor-line"></div>
+            <div class="accuracy-line" id="consensus-line">Checking ECMWF, DWD ICON, NOAA GFS...</div>
+          </div>
+        </section>
+
+        <section class="card date-strip-card" aria-label="Forecast date selector">
+          <div class="card-head">
+            <h3 class="card-title">Date Focus (Local Time)</h3>
+            <button type="button" class="glass-btn small-btn hidden" id="back-today-btn">Back to Today · Live</button>
+          </div>
+          <div class="date-pills" id="date-pills" role="tablist" aria-label="Dates"></div>
+        </section>
+
+        <section class="card nowcast-card hidden" id="nowcast-card" aria-label="Next 2 hours precipitation nowcast">
+          <div class="card-head">
+            <h3 class="card-title">Next 2-Hour Rain Nowcast</h3>
+            <span class="card-badge" id="nowcast-badge">15-min</span>
+          </div>
+          <p class="nowcast-summary" id="nowcast-summary"></p>
+          <div class="nowcast-bars" id="nowcast-bars"></div>
+          <div class="nowcast-nea hidden" id="nowcast-nea"></div>
+        </section>
+
+        <section class="card hourly-card" aria-label="Hourly forecast">
+          <div class="card-head">
+            <h3 class="card-title">Hourly Precision</h3>
+            <span class="card-meta" id="hourly-date-label">Today</span>
+          </div>
+          <div class="hourly-svg-wrap" id="hourly-svg-wrap"></div>
+          <div class="hourly-strip" id="hourly-strip"></div>
+        </section>
+      </div>
+
+      <div class="col-secondary">
+        <section class="card models-card" aria-label="Multi-model accuracy breakdown">
+          <div class="card-head">
+            <h3 class="card-title">Multi-Model Consensus</h3>
+            <span class="confidence-pill" id="model-confidence-pill">Analyzing...</span>
+          </div>
+          <div class="spread-box" id="model-spread-box">
+            <div class="spread-labels" id="model-spread-labels"></div>
+            <div class="spread-track" id="model-spread-track"></div>
+          </div>
+          <table class="models-table" aria-label="Weather models comparison">
+            <thead>
+              <tr>
+                <th scope="col">Source</th>
+                <th scope="col">Temp</th>
+                <th scope="col">Rain</th>
+              </tr>
+            </thead>
+            <tbody id="model-rows"></tbody>
+          </table>
+          <p class="model-note" id="model-note"></p>
+        </section>
+
+        <section class="conditions-grid" id="conditions-grid" aria-label="Detailed weather conditions"></section>
+
+        <footer class="attr-footer">
+          <p>
+            Accuracy stack:
+            <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>
+            (ECMWF IFS &amp; AIFS, DWD ICON, NOAA GFS, regional models, CC BY 4.0)
+            · NEA Singapore · US NWS · BigDataCloud.
+          </p>
+        </footer>
+      </div>
+    </div>
+  </main>
+
+  <!-- Add / Manage Cities Modal -->
+  <div class="modal-backdrop hidden" id="cities-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="cities-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-handle"></div>
+      <div class="modal-header">
+        <h2 id="cities-modal-title">Cities &amp; City Flow</h2>
+        <button type="button" class="icon-btn modal-close-btn" id="close-cities-modal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="search-wrap">
+          <label class="sr-only" for="city-search-input">Search city worldwide</label>
+          <input type="search" id="city-search-input" class="search-input" placeholder="Search city (e.g. Kyoto, Zurich, Cusco)..." autocomplete="off">
+        </div>
+        <div class="search-results hidden" id="city-search-results"></div>
+
+        <div class="cf-sync-box" id="cf-sync-box">
+          <div class="cf-sync-info">
+            <strong>City Flow Integration</strong>
+            <span id="cf-sync-status">Checking cached City Flow itinerary...</span>
+          </div>
+          <div class="cf-sync-actions">
+            <button type="button" class="glass-btn dark-btn small-btn" id="cf-import-btn">Import / Refresh</button>
+            <a href="../" class="glass-btn dark-subtle small-btn">Open Sheet App</a>
+          </div>
+        </div>
+
+        <div class="saved-section">
+          <h3 class="saved-heading">Saved Cities</h3>
+          <ul class="saved-cities-list" id="saved-cities-list"></ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Compare Cities Modal -->
+  <div class="modal-backdrop hidden" id="compare-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="compare-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-handle"></div>
+      <div class="modal-header">
+        <h2 id="compare-modal-title">Compare Saved Cities</h2>
+        <button type="button" class="icon-btn modal-close-btn" id="close-compare-modal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="compare-list" id="compare-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Share Modal -->
+  <div class="modal-backdrop hidden" id="share-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-handle"></div>
+      <div class="modal-header">
+        <h2 id="share-modal-title">Share Live Weather</h2>
+        <button type="button" class="icon-btn modal-close-btn" id="close-share-modal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="privacy-box">
+          Shared links only encode city names, coordinates, active selection, optional date, and °C/°F unit. Your private City Flow Google Sheet URL and passcode are never included.
+        </div>
+
+        <div class="share-scope-row">
+          <button type="button" class="scope-btn active" id="share-this-city-btn">Share This City</button>
+          <button type="button" class="scope-btn" id="share-all-cities-btn">Share All Cities</button>
+        </div>
+
+        <div class="share-preview" id="share-url-preview"></div>
+
+        <div class="share-actions">
+          <button type="button" class="primary-action-btn" id="share-native-btn">Share / Copy Link</button>
+          <button type="button" class="secondary-action-btn" id="share-text-btn">Copy Text Summary</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="./weather-engine.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
