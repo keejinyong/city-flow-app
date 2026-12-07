@@ -366,6 +366,10 @@ button, input, select, textarea {
   background: var(--must);
 }
 
+.pin-num.cutoff {
+  background: var(--danger);
+}
+
 .pin-num.done {
   background: var(--done);
 }
@@ -405,6 +409,16 @@ button, input, select, textarea {
 .tier-badge.high {
   background: var(--accent-soft);
   color: #1D4ED8;
+}
+
+.tier-badge.cutoff {
+  background: var(--danger-soft);
+  color: #991B1B;
+}
+
+.tier-badge.logistics {
+  background: #E2E8F0;
+  color: #334155;
 }
 
 .tier-badge.flex {
@@ -740,6 +754,10 @@ button, input, select, textarea {
 
 .cf-pin.must {
   background: var(--must);
+}
+
+.cf-pin.cutoff {
+  background: var(--danger);
 }
 
 .cf-pin.done {

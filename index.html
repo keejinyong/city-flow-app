@@ -180,8 +180,10 @@
             <span>Priority Tier</span>
             <select id="field-tier">
               <option value="#1 Must">#1 Must</option>
-              <option value="#2 High">#2 High</option>
+              <option value="#2 Top">#2 Top</option>
               <option value="#3 Flex">#3 Flex</option>
+              <option value="Cutoff">Cutoff</option>
+              <option value="Logistics">Logistics</option>
             </select>
           </label>
         </div>
@@ -282,5 +284,7 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="./app.js"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'city-flow-shell-v1';
+const CACHE_NAME = 'city-flow-shell-v2';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -48,24 +48,14 @@ self.addEventListener('fetch', (event) => {
   }
 
   event.respondWith(
-    caches.match(req).then((cached) => {
-      if (cached) {
-        fetch(req)
-          .then((fresh) => {
-            if (fresh && fresh.ok) {
-              caches.open(CACHE_NAME).then((cache) => cache.put(req, fresh));
-            }
-          })
-          .catch(() => {});
-        return cached;
-      }
-      return fetch(req).then((resp) => {
+    fetch(req)
+      .then((resp) => {
         if (resp && resp.ok) {
           const clone = resp.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
         }
         return resp;
-      });
-    })
+      })
+      .catch(() => caches.match(req))
   );
 });

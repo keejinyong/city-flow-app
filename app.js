@@ -90,7 +90,7 @@
                   '13:30',
                   'Nezu Museum & Garden',
                   'Reserve timed entry online; serene bamboo path',
-                  '#2 High',
+                  '#2 Top',
                   'Design',
                   'Kengo Kuma architecture and moss garden cafe overlooking koi ponds.',
                   35.6622,
@@ -121,7 +121,7 @@
                   '10:15',
                   'Koffee Mameya Omotesando',
                   'Standing espresso tasting flight; compact queue',
-                  '#2 High',
+                  '#2 Top',
                   'Coffee',
                   'Single-origin pour-over guidance with bean tasting cards.',
                   35.6673,
@@ -540,7 +540,9 @@
 
   function tierClass(tier) {
     if (tier === '#1 Must') return 'must';
-    if (tier === '#2 High') return 'high';
+    if (tier === '#2 Top' || tier === '#2 High') return 'high';
+    if (tier === 'Cutoff') return 'cutoff';
+    if (tier === 'Logistics') return 'logistics';
     return 'flex';
   }
 
@@ -660,7 +662,13 @@
       );
 
       const top = el('div', 'stop-top');
-      const pinClass = stop.done ? 'done' : stop.tier === '#1 Must' ? 'must' : '';
+      const pinClass = stop.done
+        ? 'done'
+        : stop.tier === '#1 Must'
+          ? 'must'
+          : stop.tier === 'Cutoff'
+            ? 'cutoff'
+            : '';
       const pinBtn = el('button', 'pin-num' + (pinClass ? ' ' + pinClass : ''), String(displayNum));
       pinBtn.type = 'button';
       pinBtn.title = 'Focus on map';
@@ -972,11 +980,16 @@
       const dayIdx = dayStops.indexOf(stop);
       const displayNum = dayIdx >= 0 ? dayIdx + 1 : 1;
       const isSelected = state.selectedStopKey === key;
+      const pinClass = stop.done
+        ? ' done'
+        : stop.tier === '#1 Must'
+          ? ' must'
+          : stop.tier === 'Cutoff'
+            ? ' cutoff'
+            : '';
       const pinEl = el(
         'div',
-        'cf-pin' +
-          (stop.done ? ' done' : stop.tier === '#1 Must' ? ' must' : '') +
-          (isSelected ? ' selected' : ''),
+        'cf-pin' + pinClass + (isSelected ? ' selected' : ''),
         String(displayNum)
       );
 
@@ -1109,14 +1122,19 @@
       dayOptions.appendChild(opt);
     });
 
+    const dayField = document.getElementById('field-day');
     document.getElementById('field-city').value = city.name;
-    document.getElementById('field-day').value = day ? day.label : ((city.days[0] && city.days[0].label) || 'Day 1');
+    dayField.value = day ? day.label : ((city.days[0] && city.days[0].label) || 'Day 1');
+    dayField.readOnly = Boolean(stop && state.config.apiUrl);
 
     if (stop) {
       title.textContent = 'Edit Stop';
+      const normalizedTier = stop.tier === '#2 High' ? '#2 Top' : stop.tier;
       document.getElementById('field-time').value = stop.time || '';
       document.getElementById('field-name').value = stop.name || '';
-      document.getElementById('field-tier').value = ['#1 Must', '#2 High', '#3 Flex'].includes(stop.tier) ? stop.tier : '#3 Flex';
+      document.getElementById('field-tier').value = ['#1 Must', '#2 Top', '#3 Flex', 'Cutoff', 'Logistics'].includes(normalizedTier)
+        ? normalizedTier
+        : '#3 Flex';
       document.getElementById('field-tag').value = stop.tag || '';
       document.getElementById('field-transit').value = stop.transitNext || '';
       document.getElementById('field-tip').value = stop.quickTip || '';
@@ -1130,7 +1148,7 @@
       title.textContent = 'Add Stop';
       document.getElementById('field-time').value = 'Flex';
       document.getElementById('field-name').value = '';
-      document.getElementById('field-tier').value = '#2 High';
+      document.getElementById('field-tier').value = '#2 Top';
       document.getElementById('field-tag').value = 'Food';
       document.getElementById('field-transit').value = '';
       document.getElementById('field-tip').value = '';
