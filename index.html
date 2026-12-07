@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>City Flow - Itinerary Planner</title>
+  <meta name="description" content="Responsive Wanderlog-style day-by-day travel itinerary viewer synced with your private Google Sheet.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="City Flow">
+  <meta name="theme-color" content="#0F172A">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body data-tab="plan">
+  <header class="topbar" id="topbar">
+    <div class="topbar-row">
+      <div class="brand">
+        <img src="./icon.svg" alt="" class="brand-icon" width="28" height="28">
+        <div class="brand-text">
+          <h1 class="brand-title">City Flow</h1>
+          <span class="mode-badge" id="mode-badge">Demo</span>
+        </div>
+      </div>
+
+      <div class="city-pills" id="city-pills" role="tablist" aria-label="Cities"></div>
+
+      <div class="top-actions">
+        <button type="button" class="pill-btn sync-pill" id="sync-btn" title="Refresh from sheet">
+          <span class="sync-dot" id="sync-dot"></span>
+          <span id="sync-label">Demo</span>
+        </button>
+        <button type="button" class="icon-btn" id="add-stop-header-btn" aria-label="Add stop" title="Add stop">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+        </button>
+        <button type="button" class="icon-btn" id="connect-btn" aria-label="Connect and share" title="Connect and share">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="alert-banner hidden" id="city-alert" role="status"></div>
+
+    <div class="controls-bar">
+      <div class="day-pills" id="day-pills" role="tablist" aria-label="Days"></div>
+      <div class="filter-row">
+        <div class="filter-chips" id="filter-chips"></div>
+        <span class="progress-text" id="progress-text">0 / 0 done</span>
+      </div>
+    </div>
+  </header>
+
+  <div class="workspace" id="workspace">
+    <div class="left-col">
+      <main class="pane pane-plan" id="timeline-pane">
+        <div class="day-header-card" id="day-header-card">
+          <div>
+            <h2 class="day-title" id="day-title">Day</h2>
+            <p class="day-meta" id="day-meta"></p>
+          </div>
+          <button type="button" class="primary-btn small-btn" id="add-stop-day-btn">+ Add stop</button>
+        </div>
+
+        <ol class="stops-list" id="stops-list"></ol>
+        <div class="empty-state hidden" id="empty-state"></div>
+      </main>
+
+      <section class="pane pane-info" id="info-pane" aria-label="Trip info and skipped places">
+        <div class="info-card" id="city-info-card">
+          <div class="info-card-head">
+            <h2>Trip Overview &amp; Logistics</h2>
+            <a class="sheet-link hidden" id="sheet-link" href="#" target="_blank" rel="noopener noreferrer">Open Google Sheet</a>
+          </div>
+          <p class="info-sub" id="city-date-range"></p>
+          <div class="info-alert-copy hidden" id="info-alert-copy"></div>
+          <div class="info-stats" id="info-stats"></div>
+        </div>
+
+        <div class="info-card">
+          <div class="info-card-head">
+            <h2>Skipped Traps &amp; Filters</h2>
+            <span class="muted-count" id="skips-count">0</span>
+          </div>
+          <ul class="skips-list" id="skips-list"></ul>
+          <p class="muted-empty hidden" id="skips-empty">No skipped items listed for this city.</p>
+        </div>
+
+        <div class="info-card">
+          <div class="info-card-head">
+            <h2>Sync &amp; Sharing</h2>
+          </div>
+          <p class="info-sub" id="sync-detail-text">Running built-in sample itinerary. Connect your private Google Sheet Web App URL to view and edit live plans across iPhone and iPad.</p>
+          <div class="info-action-row">
+            <button type="button" class="primary-btn" id="info-connect-btn">Connect Google Sheet</button>
+            <button type="button" class="ghost-btn hidden" id="info-share-btn">Copy Partner Link</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <aside class="pane pane-map" id="map-pane" aria-label="Route map">
+      <div class="map-toolbar">
+        <span class="map-title" id="map-title">Route Map</span>
+        <button type="button" class="ghost-btn small-btn" id="fit-map-btn">Fit pins</button>
+      </div>
+      <div id="map" class="map-canvas"></div>
+      <div class="map-fallback hidden" id="map-fallback">No stops with coordinates for this day yet.</div>
+      <div class="selected-dock hidden" id="selected-dock"></div>
+    </aside>
+  </div>
+
+  <nav class="bottom-nav" aria-label="Mobile navigation">
+    <button type="button" class="nav-tab active" data-target="plan">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="8" y1="6" x2="21" y2="6"></line>
+        <line x1="8" y1="12" x2="21" y2="12"></line>
+        <line x1="8" y1="18" x2="21" y2="18"></line>
+        <circle cx="3.5" cy="6" r="1"></circle>
+        <circle cx="3.5" cy="12" r="1"></circle>
+        <circle cx="3.5" cy="18" r="1"></circle>
+      </svg>
+      <span>Plan</span>
+    </button>
+    <button type="button" class="nav-tab" data-target="map">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"></polygon>
+        <line x1="8" y1="2" x2="8" y2="18"></line>
+        <line x1="16" y1="6" x2="16" y2="22"></line>
+      </svg>
+      <span>Map</span>
+    </button>
+    <button type="button" class="nav-tab" data-target="info">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="10"></circle>
+        <line x1="12" y1="16" x2="12" y2="12"></line>
+        <line x1="12" y1="8" x2="12.01" y2="8"></line>
+      </svg>
+      <span>Info</span>
+    </button>
+  </nav>
+
+  <!-- Add / Edit Stop Modal -->
+  <div class="modal-backdrop hidden" id="stop-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="stop-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-handle"></div>
+      <div class="modal-header">
+        <h2 id="stop-modal-title">Add Stop</h2>
+        <button type="button" class="icon-btn" id="close-stop-modal" aria-label="Close">✕</button>
+      </div>
+      <form id="stop-form" class="modal-body">
+        <div class="field-grid">
+          <label class="field">
+            <span>City</span>
+            <input type="text" id="field-city" readonly>
+          </label>
+          <label class="field">
+            <span>Day</span>
+            <input type="text" id="field-day" list="day-options" required>
+            <datalist id="day-options"></datalist>
+          </label>
+        </div>
+
+        <div class="field-grid">
+          <label class="field">
+            <span>Time</span>
+            <input type="text" id="field-time" placeholder="09:30">
+          </label>
+          <label class="field">
+            <span>Priority Tier</span>
+            <select id="field-tier">
+              <option value="#1 Must">#1 Must</option>
+              <option value="#2 High">#2 High</option>
+              <option value="#3 Flex">#3 Flex</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="field">
+          <span>Place Name *</span>
+          <input type="text" id="field-name" required placeholder="e.g. Senso-ji Temple">
+        </label>
+
+        <div class="field-grid">
+          <label class="field">
+            <span>Category Tag</span>
+            <input type="text" id="field-tag" placeholder="Coffee, Art, Food, Shops">
+          </label>
+          <label class="field">
+            <span>Transit To Next</span>
+            <input type="text" id="field-transit" placeholder="12 min subway">
+          </label>
+        </div>
+
+        <label class="field">
+          <span>Quick Tip (shown cleanly in card)</span>
+          <input type="text" id="field-tip" placeholder="★ Reserve ahead or arrive before 9am">
+        </label>
+
+        <label class="field">
+          <span>Detailed Notes</span>
+          <textarea id="field-notes" rows="3" placeholder="Reservation confirmation, walk-in counter window, ordering tips"></textarea>
+        </label>
+
+        <div class="field-grid">
+          <label class="field">
+            <span>Latitude (optional)</span>
+            <input type="number" step="any" id="field-lat" placeholder="35.7148">
+          </label>
+          <label class="field">
+            <span>Longitude (optional)</span>
+            <input type="number" step="any" id="field-lng" placeholder="139.7967">
+          </label>
+        </div>
+
+        <label class="field">
+          <span>Custom Google Maps URL (https://)</span>
+          <input type="url" id="field-maps-url" placeholder="https://www.google.com/maps/...">
+        </label>
+
+        <div class="modal-footer">
+          <button type="button" class="danger-btn hidden" id="delete-stop-btn">Delete</button>
+          <div class="modal-spacer"></div>
+          <button type="button" class="ghost-btn" id="cancel-stop-btn">Cancel</button>
+          <button type="submit" class="primary-btn" id="save-stop-btn">Save Stop</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Connect & Share Modal -->
+  <div class="modal-backdrop hidden" id="connect-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="connect-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-handle"></div>
+      <div class="modal-header">
+        <h2 id="connect-modal-title">Connect &amp; Share</h2>
+        <button type="button" class="icon-btn" id="close-connect-modal" aria-label="Close">✕</button>
+      </div>
+      <form id="connect-form" class="modal-body">
+        <div class="privacy-box">
+          This web app stores your Web App URL and passcode only in this browser's localStorage. Nothing personal is committed to this repository.
+        </div>
+
+        <label class="field">
+          <span>Apps Script Web App URL (https://)</span>
+          <input type="url" id="conn-api-url" placeholder="https://script.google.com/macros/s/.../exec">
+        </label>
+
+        <label class="field">
+          <span>Access Passcode (ACCESS_KEY)</span>
+          <input type="password" id="conn-access-key" autocomplete="off" placeholder="Optional if empty on script">
+        </label>
+
+        <div class="share-box hidden" id="share-box">
+          <div class="share-box-head">
+            <strong>1-Tap Partner Link</strong>
+            <span>Saves straight into Safari &amp; Add to Home Screen</span>
+          </div>
+          <div class="share-preview" id="share-preview"></div>
+          <button type="button" class="primary-btn full-width" id="copy-partner-link-btn">Copy Partner Share Link</button>
+        </div>
+
+        <div class="modal-footer wrap-footer">
+          <button type="button" class="ghost-btn" id="use-demo-btn">Switch to Demo</button>
+          <button type="button" class="ghost-btn hidden" id="reset-demo-btn">Reset Demo</button>
+          <button type="button" class="danger-btn hidden" id="disconnect-btn">Clear Saved</button>
+          <div class="modal-spacer"></div>
+          <button type="submit" class="primary-btn" id="save-connect-btn">Save &amp; Sync</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

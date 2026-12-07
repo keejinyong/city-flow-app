@@ -1,0 +1,1430 @@
+(() => {
+  'use strict';
+
+  const CONFIG_KEY = 'cityflow_config_v1';
+  const CACHE_KEY = 'cityflow_cache_v1';
+  const DEMO_KEY = 'cityflow_demo_v1';
+
+  const state = {
+    config: { apiUrl: '', accessKey: '' },
+    payload: null,
+    selectedCityIdx: 0,
+    selectedDayIdx: 0,
+    selectedFilter: 'All',
+    selectedStopKey: null,
+    expandedNotes: new Set(),
+    editingStop: null,
+    deleteArmed: false,
+    syncStatus: 'demo',
+    syncMessage: 'Demo',
+    lastSyncedAt: null,
+    map: null,
+    tileLayer: null,
+    markersLayer: null,
+    polylineLayer: null,
+    markersByKey: new Map(),
+  };
+
+  function makeDemoPayload() {
+    const city = 'Tokyo (Sample)';
+    const mkStop = (row, done, time, name, tip, tier, tag, notes, lat, lng, transit) => ({
+      row,
+      done,
+      time,
+      name,
+      mapsUrl: buildGoogleMapsUrl(name, 'Tokyo'),
+      appleMapsUrl: buildAppleMapsUrl(name, 'Tokyo', lat, lng),
+      quickTip: tip,
+      tier,
+      tag,
+      fullNotes: notes,
+      lat,
+      lng,
+      transitNext: transit,
+    });
+
+    return {
+      ok: true,
+      isDemo: true,
+      scriptVersion: 'demo',
+      sheetUrl: '',
+      updatedAt: new Date().toISOString(),
+      cities: [
+        {
+          name: city,
+          dateRange: 'Sample 2-Day Route (Tap Gear Icon to Connect Sheet)',
+          alert: 'Demo itinerary in localStorage: toggle checkboxes, reorder stops, edit details, or connect your private Google Sheet.',
+          days: [
+            {
+              label: 'Day 1: Asakusa & Ueno',
+              stops: [
+                mkStop(
+                  101,
+                  true,
+                  '08:15',
+                  'Senso-ji Temple',
+                  'Arrive before 08:45 for quiet Nakamise photos',
+                  '#1 Must',
+                  'Culture',
+                  'Walk through Kaminarimon Gate early before tour buses arrive. Morning incense near main hall.',
+                  35.7148,
+                  139.7967,
+                  '15 min Ginza Line to Ueno'
+                ),
+                mkStop(
+                  102,
+                  false,
+                  '10:00',
+                  'Tokyo National Museum',
+                  'Book Honkan gallery highlights in 90 mins',
+                  '#1 Must',
+                  'Museum',
+                  'Focus on Room 1-10 in Honkan building (samurai armor, ceramics, ukiyo-e) plus garden tea house.',
+                  35.7188,
+                  139.7765,
+                  '18 min Chiyoda Line to Nezu/Omotesando'
+                ),
+                mkStop(
+                  103,
+                  false,
+                  '13:30',
+                  'Nezu Museum & Garden',
+                  'Reserve timed entry online; serene bamboo path',
+                  '#2 High',
+                  'Design',
+                  'Kengo Kuma architecture and moss garden cafe overlooking koi ponds.',
+                  35.6622,
+                  139.7171,
+                  '8 min walk toward Omotesando'
+                ),
+              ],
+            },
+            {
+              label: 'Day 2: Meiji & Shibuya',
+              stops: [
+                mkStop(
+                  201,
+                  false,
+                  '08:30',
+                  'Meiji Jingu Shrine',
+                  'Forest walk from Harajuku South Torii',
+                  '#1 Must',
+                  'Walk',
+                  'Crisp morning cedars; check outer iris garden if in season.',
+                  35.6764,
+                  139.6993,
+                  '12 min walk through Cat Street'
+                ),
+                mkStop(
+                  202,
+                  false,
+                  '10:15',
+                  'Koffee Mameya Omotesando',
+                  'Standing espresso tasting flight; compact queue',
+                  '#2 High',
+                  'Coffee',
+                  'Single-origin pour-over guidance with bean tasting cards.',
+                  35.6673,
+                  139.7105,
+                  '15 min walk or Yamanote Line to Shibuya'
+                ),
+                mkStop(
+                  203,
+                  false,
+                  '16:30',
+                  'Shibuya Sky',
+                  'Pre-book sunset slot 2 weeks out',
+                  '#1 Must',
+                  'Views',
+                  'Bags go into coin lockers before rooftop escalator.',
+                  35.6585,
+                  139.7022,
+                  ''
+                ),
+              ],
+            },
+          ],
+          skips: [
+            {
+              name: 'Overpriced novelty animal cafes',
+              reason: 'Long queues and rushed 30-minute timers; better spent at neighborhood kissaten.',
+            },
+            {
+              name: 'Peak-hour Shibuya crossing photo decks',
+              reason: 'Crowded tourist funnels compared to pre-booked Shibuya Sky or Hikarie 11F.',
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  function safeHttpsUrl(raw) {
+    if (typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === 'https:' ? parsed.toString() : '';
+    } catch (_err) {
+      return '';
+    }
+  }
+
+  function buildGoogleMapsUrl(name, city) {
+    const q = [name || '', city || ''].join(' ').trim();
+    return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(q);
+  }
+
+  function buildAppleMapsUrl(name, city, lat, lng) {
+    const clean = String(name || '').trim();
+    if (typeof lat === 'number' && Number.isFinite(lat) && typeof lng === 'number' && Number.isFinite(lng)) {
+      return 'https://maps.apple.com/?q=' + encodeURIComponent(clean || city || 'Stop') + '&ll=' + lat + ',' + lng;
+    }
+    return 'https://maps.apple.com/?q=' + encodeURIComponent([clean, city || ''].join(' ').trim());
+  }
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function clearNode(node) {
+    while (node.firstChild) {
+      node.removeChild(node.firstChild);
+    }
+  }
+
+  let toastTimer = null;
+  function showToast(msg) {
+    const toast = document.getElementById('toast');
+    toast.textContent = msg;
+    toast.classList.remove('hidden');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toast.classList.add('hidden');
+    }, 3400);
+  }
+
+  function stopKey(cityName, dayLabel, stop) {
+    return `${cityName}::${dayLabel}::${stop.row}::${stop.name}`;
+  }
+
+  function parseOptionalCoord(raw, min, max) {
+    const s = String(raw ?? '').trim();
+    if (!s) return null;
+    const n = Number(s);
+    if (!Number.isFinite(n) || n < min || n > max) {
+      throw new Error(`Coordinate must be between ${min} and ${max}`);
+    }
+    return n;
+  }
+
+  function loadStoredConfig() {
+    try {
+      const raw = localStorage.getItem(CONFIG_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const safeApi = safeHttpsUrl(parsed.apiUrl || '');
+        if (safeApi) {
+          state.config = { apiUrl: safeApi, accessKey: String(parsed.accessKey || '') };
+        }
+      }
+    } catch (_err) {
+      // Ignore corrupt config
+    }
+  }
+
+  function saveStoredConfig(apiUrl, accessKey) {
+    state.config = { apiUrl, accessKey };
+    if (apiUrl) {
+      localStorage.setItem(CONFIG_KEY, JSON.stringify(state.config));
+    } else {
+      localStorage.removeItem(CONFIG_KEY);
+    }
+  }
+
+  function checkPartnerHashAutoConnect() {
+    const hash = window.location.hash || '';
+    if (!hash || hash.length < 2) return false;
+    const params = new URLSearchParams(hash.slice(1));
+    const api = params.get('api');
+    const k = params.get('k') || '';
+    if (!api) return false;
+    const cleanApi = safeHttpsUrl(api);
+    try {
+      history.replaceState(null, '', window.location.pathname + window.location.search);
+    } catch (_err) {
+      window.location.hash = '';
+    }
+    if (!cleanApi) {
+      showToast('Partner link ignored: API URL must use https://');
+      return false;
+    }
+    saveStoredConfig(cleanApi, k);
+    showToast('Connected via Partner Link');
+    return true;
+  }
+
+  function buildPartnerShareUrl(apiUrl, accessKey) {
+    const base = window.location.origin + window.location.pathname;
+    return `${base}#api=${encodeURIComponent(apiUrl)}&k=${encodeURIComponent(accessKey || '')}`;
+  }
+
+  function saveDemoPayload(payload) {
+    localStorage.setItem(DEMO_KEY, JSON.stringify(payload));
+  }
+
+  function loadDemoPayload() {
+    try {
+      const raw = localStorage.getItem(DEMO_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.cities) && parsed.cities.length) {
+          return parsed;
+        }
+      }
+    } catch (_err) {
+      // Fallback to fresh demo
+    }
+    const fresh = makeDemoPayload();
+    saveDemoPayload(fresh);
+    return fresh;
+  }
+
+  function saveLiveCache(payload) {
+    try {
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ savedAt: new Date().toISOString(), payload }));
+    } catch (_err) {
+      // Ignore storage quota errors
+    }
+  }
+
+  function loadLiveCache() {
+    try {
+      const raw = localStorage.getItem(CACHE_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function setSyncIndicator(status, label) {
+    state.syncStatus = status;
+    state.syncMessage = label;
+    const dot = document.getElementById('sync-dot');
+    const labelEl = document.getElementById('sync-label');
+    const badge = document.getElementById('mode-badge');
+    dot.className = 'sync-dot ' + status;
+    labelEl.textContent = label;
+    const isLive = Boolean(state.config.apiUrl);
+    badge.textContent = isLive ? 'Live Sheet' : 'Demo';
+    badge.className = isLive ? 'mode-badge live' : 'mode-badge';
+  }
+
+  function buildApiGetUrl(apiUrl, accessKey) {
+    const url = new URL(apiUrl);
+    url.searchParams.set('api', '1');
+    url.searchParams.set('k', accessKey || '');
+    return url.toString();
+  }
+
+  async function fetchLivePayload(quiet) {
+    if (!state.config.apiUrl) {
+      state.payload = loadDemoPayload();
+      setSyncIndicator('demo', 'Demo');
+      render();
+      return;
+    }
+    setSyncIndicator('busy', 'Syncing...');
+    try {
+      const resp = await fetch(buildApiGetUrl(state.config.apiUrl, state.config.accessKey), {
+        method: 'GET',
+        redirect: 'follow',
+      });
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const data = await resp.json();
+      if (!data || !data.ok || !Array.isArray(data.cities)) {
+        throw new Error((data && data.error) || 'Invalid response from Sheet');
+      }
+      state.payload = data;
+      state.lastSyncedAt = new Date();
+      saveLiveCache(data);
+      setSyncIndicator('ok', 'Synced');
+      if (!quiet) showToast('Synced from Google Sheet');
+      render();
+    } catch (err) {
+      const cached = loadLiveCache();
+      if (cached && cached.payload && !state.payload) {
+        state.payload = cached.payload;
+        setSyncIndicator('err', 'Offline (cached)');
+        showToast('Offline: showing cached itinerary');
+      } else if (state.payload) {
+        setSyncIndicator('err', 'Offline');
+        showToast(`Sync failed: ${err.message || err}`);
+      } else {
+        setSyncIndicator('err', 'Sync error');
+        showToast(`Could not load Sheet: ${err.message || err}`);
+      }
+      render();
+    }
+  }
+
+  function mutateDemo(body) {
+    const payload = loadDemoPayload();
+    const city = payload.cities.find((c) => c.name === body.city) || payload.cities[state.selectedCityIdx];
+    if (!city) throw new Error('City not found in demo');
+
+    if (body.action === 'toggle') {
+      for (const day of city.days) {
+        const target = day.stops.find((s) => s.row === body.row);
+        if (target) {
+          target.done = Boolean(body.done);
+          break;
+        }
+      }
+    } else if (body.action === 'edit') {
+      const targetDay = city.days.find((d) => d.label === body.day);
+      let foundStop = null;
+      let sourceDay = null;
+      for (const day of city.days) {
+        const idx = day.stops.findIndex((s) => s.row === body.row);
+        if (idx >= 0) {
+          foundStop = day.stops[idx];
+          sourceDay = day;
+          break;
+        }
+      }
+      if (!foundStop) throw new Error('Stop not found');
+      const lat = body.lat === undefined || body.lat === '' || body.lat === null ? null : Number(body.lat);
+      const lng = body.lng === undefined || body.lng === '' || body.lng === null ? null : Number(body.lng);
+      foundStop.time = body.time || 'Flex';
+      foundStop.name = body.name || foundStop.name;
+      foundStop.quickTip = body.quickTip || '';
+      foundStop.tier = body.tier || '#3 Flex';
+      foundStop.tag = body.tag || 'Shops';
+      foundStop.fullNotes = body.fullNotes || '';
+      foundStop.transitNext = body.transitNext || '';
+      foundStop.lat = Number.isFinite(lat) ? lat : null;
+      foundStop.lng = Number.isFinite(lng) ? lng : null;
+      foundStop.mapsUrl = safeHttpsUrl(body.mapsUrl) || buildGoogleMapsUrl(foundStop.name, city.name);
+      foundStop.appleMapsUrl = buildAppleMapsUrl(foundStop.name, city.name, foundStop.lat, foundStop.lng);
+
+      if (body.day && sourceDay && sourceDay.label !== body.day) {
+        sourceDay.stops = sourceDay.stops.filter((s) => s.row !== foundStop.row);
+        if (targetDay) {
+          targetDay.stops.push(foundStop);
+        } else {
+          city.days.push({ label: body.day, stops: [foundStop] });
+        }
+      }
+    } else if (body.action === 'add') {
+      let day = city.days.find((d) => d.label === body.day);
+      if (!day) {
+        day = { label: body.day, stops: [] };
+        city.days.push(day);
+      }
+      const nextRow = Date.now();
+      const lat = body.lat === undefined || body.lat === '' || body.lat === null ? null : Number(body.lat);
+      const lng = body.lng === undefined || body.lng === '' || body.lng === null ? null : Number(body.lng);
+      day.stops.push({
+        row: nextRow,
+        done: false,
+        time: body.time || 'Flex',
+        name: body.name,
+        mapsUrl: safeHttpsUrl(body.mapsUrl) || buildGoogleMapsUrl(body.name, city.name),
+        appleMapsUrl: buildAppleMapsUrl(body.name, city.name, Number.isFinite(lat) ? lat : null, Number.isFinite(lng) ? lng : null),
+        quickTip: body.quickTip || body.tier || '#3 Flex',
+        tier: body.tier || '#3 Flex',
+        tag: body.tag || 'Shops',
+        fullNotes: body.fullNotes || '',
+        lat: Number.isFinite(lat) ? lat : null,
+        lng: Number.isFinite(lng) ? lng : null,
+        transitNext: body.transitNext || '',
+      });
+    } else if (body.action === 'move') {
+      for (const day of city.days) {
+        const idx = day.stops.findIndex((s) => s.row === body.row);
+        if (idx >= 0) {
+          const targetIdx = body.direction === 'up' ? idx - 1 : idx + 1;
+          if (targetIdx >= 0 && targetIdx < day.stops.length) {
+            const tmp = day.stops[idx];
+            day.stops[idx] = day.stops[targetIdx];
+            day.stops[targetIdx] = tmp;
+          }
+          break;
+        }
+      }
+    } else if (body.action === 'delete') {
+      for (const day of city.days) {
+        day.stops = day.stops.filter((s) => s.row !== body.row);
+      }
+    }
+
+    payload.updatedAt = new Date().toISOString();
+    saveDemoPayload(payload);
+    state.payload = payload;
+    setSyncIndicator('demo', 'Demo');
+    render();
+    return { ok: true, payload };
+  }
+
+  async function postMutation(body) {
+    if (!state.config.apiUrl) {
+      return mutateDemo(body);
+    }
+
+    setSyncIndicator('busy', 'Saving...');
+    try {
+      const resp = await fetch(state.config.apiUrl, {
+        method: 'POST',
+        redirect: 'follow',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(Object.assign({}, body, { k: state.config.accessKey })),
+      });
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const res = await resp.json();
+      if (res && res.conflict && res.payload) {
+        state.payload = res.payload;
+        saveLiveCache(res.payload);
+        setSyncIndicator('ok', 'Synced');
+        render();
+        showToast('Refreshed: Sheet had a newer change');
+        return res;
+      }
+      if (!res || !res.ok) {
+        throw new Error((res && res.error) || 'Update failed');
+      }
+      if (res.payload) {
+        state.payload = res.payload;
+        saveLiveCache(res.payload);
+      }
+      state.lastSyncedAt = new Date();
+      setSyncIndicator('ok', 'Synced');
+      render();
+      return res;
+    } catch (err) {
+      setSyncIndicator('err', 'Save error');
+      showToast(`Could not save: ${err.message || err}`);
+      throw err;
+    }
+  }
+
+  function currentCity() {
+    const cities = (state.payload && state.payload.cities) || [];
+    if (!cities.length) return null;
+    if (state.selectedCityIdx >= cities.length) state.selectedCityIdx = 0;
+    return cities[state.selectedCityIdx];
+  }
+
+  function currentDay(city) {
+    if (!city || !Array.isArray(city.days) || !city.days.length) return null;
+    if (state.selectedDayIdx >= city.days.length) state.selectedDayIdx = 0;
+    return city.days[state.selectedDayIdx];
+  }
+
+  function filteredStops(day) {
+    if (!day || !Array.isArray(day.stops)) return [];
+    const f = state.selectedFilter;
+    if (f === 'All') return day.stops;
+    if (f === 'Remaining') return day.stops.filter((s) => !s.done);
+    if (f === '#1 Must') return day.stops.filter((s) => s.tier === '#1 Must');
+    return day.stops.filter((s) => (s.tag || '').toLowerCase() === f.toLowerCase());
+  }
+
+  function tierClass(tier) {
+    if (tier === '#1 Must') return 'must';
+    if (tier === '#2 High') return 'high';
+    return 'flex';
+  }
+
+  function renderTopBar(cities, city) {
+    const cityPills = document.getElementById('city-pills');
+    clearNode(cityPills);
+    cities.forEach((c, idx) => {
+      const btn = el('button', 'city-pill' + (idx === state.selectedCityIdx ? ' active' : ''), c.name);
+      btn.type = 'button';
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', String(idx === state.selectedCityIdx));
+      btn.addEventListener('click', () => {
+        state.selectedCityIdx = idx;
+        state.selectedDayIdx = 0;
+        state.selectedFilter = 'All';
+        state.selectedStopKey = null;
+        render();
+      });
+      cityPills.appendChild(btn);
+    });
+
+    const alertEl = document.getElementById('city-alert');
+    if (city && city.alert) {
+      alertEl.textContent = city.alert;
+      alertEl.classList.remove('hidden');
+    } else {
+      alertEl.textContent = '';
+      alertEl.classList.add('hidden');
+    }
+
+    const dayPills = document.getElementById('day-pills');
+    clearNode(dayPills);
+    const days = (city && city.days) || [];
+    days.forEach((d, idx) => {
+      const btn = el('button', 'day-pill' + (idx === state.selectedDayIdx ? ' active' : ''), d.label);
+      btn.type = 'button';
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', String(idx === state.selectedDayIdx));
+      btn.addEventListener('click', () => {
+        state.selectedDayIdx = idx;
+        state.selectedFilter = 'All';
+        state.selectedStopKey = null;
+        render();
+      });
+      dayPills.appendChild(btn);
+    });
+
+    const day = currentDay(city);
+    const stops = (day && day.stops) || [];
+    const tagSet = new Set();
+    stops.forEach((s) => {
+      if (s.tag) tagSet.add(s.tag);
+    });
+    const chips = ['All', 'Remaining', '#1 Must', ...Array.from(tagSet)];
+    if (!chips.includes(state.selectedFilter)) {
+      state.selectedFilter = 'All';
+    }
+    const filterEl = document.getElementById('filter-chips');
+    clearNode(filterEl);
+    chips.forEach((chip) => {
+      const btn = el('button', 'filter-chip' + (state.selectedFilter === chip ? ' active' : ''), chip);
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        state.selectedFilter = chip;
+        render();
+      });
+      filterEl.appendChild(btn);
+    });
+
+    const doneCount = stops.filter((s) => s.done).length;
+    document.getElementById('progress-text').textContent = `${doneCount} / ${stops.length} done`;
+  }
+
+  function renderTimeline(city, day) {
+    const titleEl = document.getElementById('day-title');
+    const metaEl = document.getElementById('day-meta');
+    const listEl = document.getElementById('stops-list');
+    const emptyEl = document.getElementById('empty-state');
+    clearNode(listEl);
+
+    if (!city || !day) {
+      titleEl.textContent = city ? city.name : 'No Itinerary Loaded';
+      metaEl.textContent = '';
+      emptyEl.textContent = 'No stops found for this city yet.';
+      emptyEl.classList.remove('hidden');
+      return;
+    }
+
+    titleEl.textContent = day.label;
+    const dayStops = day.stops || [];
+    const shownStops = filteredStops(day);
+    metaEl.textContent = `${city.name} (${dayStops.length} stop${dayStops.length === 1 ? '' : 's'})`;
+
+    if (!shownStops.length) {
+      emptyEl.textContent = dayStops.length
+        ? 'No stops match this filter. Tap "All" to view the full day.'
+        : 'No stops yet for this day. Tap "+ Add stop" to add one.';
+      emptyEl.classList.remove('hidden');
+      return;
+    }
+    emptyEl.classList.add('hidden');
+
+    const canReorder = state.selectedFilter === 'All';
+
+    shownStops.forEach((stop, visIdx) => {
+      const key = stopKey(city.name, day.label, stop);
+      const dayIdx = dayStops.indexOf(stop);
+      const displayNum = dayIdx >= 0 ? dayIdx + 1 : visIdx + 1;
+      const isSelected = state.selectedStopKey === key;
+
+      const li = el('li', 'stop-item');
+      li.dataset.stopKey = key;
+
+      const card = el(
+        'article',
+        'stop-card' + (stop.done ? ' done' : '') + (isSelected ? ' selected' : '')
+      );
+
+      const top = el('div', 'stop-top');
+      const pinClass = stop.done ? 'done' : stop.tier === '#1 Must' ? 'must' : '';
+      const pinBtn = el('button', 'pin-num' + (pinClass ? ' ' + pinClass : ''), String(displayNum));
+      pinBtn.type = 'button';
+      pinBtn.title = 'Focus on map';
+      pinBtn.addEventListener('click', () => focusStopOnMap(city, day, stop));
+
+      const main = el('div', 'stop-main');
+      const metaLine = el('div', 'stop-meta-line');
+      metaLine.appendChild(el('span', 'stop-time', stop.time || 'Flex'));
+      if (stop.tier) {
+        metaLine.appendChild(el('span', 'tier-badge ' + tierClass(stop.tier), stop.tier));
+      }
+      if (stop.tag) {
+        metaLine.appendChild(el('span', 'tag-badge', stop.tag));
+      }
+      main.appendChild(metaLine);
+
+      const nameEl = el('h3', 'stop-title', stop.name);
+      nameEl.addEventListener('click', () => focusStopOnMap(city, day, stop));
+      main.appendChild(nameEl);
+
+      if (stop.quickTip) {
+        main.appendChild(el('p', 'stop-tip', stop.quickTip));
+      }
+
+      const checkBtn = el('button', 'check-btn' + (stop.done ? ' checked' : ''), '✓');
+      checkBtn.type = 'button';
+      checkBtn.setAttribute('aria-label', stop.done ? `Mark ${stop.name} not done` : `Mark ${stop.name} done`);
+      checkBtn.addEventListener('click', async () => {
+        const nextDone = !stop.done;
+        stop.done = nextDone;
+        render();
+        try {
+          await postMutation({
+            action: 'toggle',
+            city: city.name,
+            row: stop.row,
+            done: nextDone,
+            expectedName: stop.name,
+          });
+        } catch (_err) {
+          stop.done = !nextDone;
+          render();
+        }
+      });
+
+      top.appendChild(pinBtn);
+      top.appendChild(main);
+      top.appendChild(checkBtn);
+      card.appendChild(top);
+
+      if (stop.fullNotes && state.expandedNotes.has(key)) {
+        card.appendChild(el('div', 'stop-notes', stop.fullNotes));
+      }
+
+      const actions = el('div', 'stop-actions');
+
+      const appleHref = safeHttpsUrl(stop.appleMapsUrl) || buildAppleMapsUrl(stop.name, city.name, stop.lat, stop.lng);
+      const appleLink = el('a', 'map-btn apple', 'Apple Maps');
+      appleLink.href = appleHref;
+      appleLink.target = '_blank';
+      appleLink.rel = 'noopener noreferrer';
+      actions.appendChild(appleLink);
+
+      const googleHref = safeHttpsUrl(stop.mapsUrl) || buildGoogleMapsUrl(stop.name, city.name);
+      const googleLink = el('a', 'map-btn google', 'Google Maps');
+      googleLink.href = googleHref;
+      googleLink.target = '_blank';
+      googleLink.rel = 'noopener noreferrer';
+      actions.appendChild(googleLink);
+
+      if (stop.fullNotes) {
+        const notesOpen = state.expandedNotes.has(key);
+        const notesBtn = el('button', 'mini-btn', notesOpen ? 'Hide notes' : 'Notes');
+        notesBtn.type = 'button';
+        notesBtn.addEventListener('click', () => {
+          if (state.expandedNotes.has(key)) {
+            state.expandedNotes.delete(key);
+          } else {
+            state.expandedNotes.add(key);
+          }
+          render();
+        });
+        actions.appendChild(notesBtn);
+      }
+
+      actions.appendChild(el('div', 'actions-spacer'));
+
+      const upBtn = el('button', 'mini-btn', '↑');
+      upBtn.type = 'button';
+      upBtn.title = canReorder ? 'Move stop earlier' : 'Clear filter to reorder';
+      upBtn.disabled = !canReorder || dayIdx <= 0;
+      upBtn.addEventListener('click', () =>
+        postMutation({
+          action: 'move',
+          city: city.name,
+          row: stop.row,
+          expectedName: stop.name,
+          direction: 'up',
+        }).catch(() => {})
+      );
+      actions.appendChild(upBtn);
+
+      const downBtn = el('button', 'mini-btn', '↓');
+      downBtn.type = 'button';
+      downBtn.title = canReorder ? 'Move stop later' : 'Clear filter to reorder';
+      downBtn.disabled = !canReorder || dayIdx < 0 || dayIdx >= dayStops.length - 1;
+      downBtn.addEventListener('click', () =>
+        postMutation({
+          action: 'move',
+          city: city.name,
+          row: stop.row,
+          expectedName: stop.name,
+          direction: 'down',
+        }).catch(() => {})
+      );
+      actions.appendChild(downBtn);
+
+      const editBtn = el('button', 'mini-btn', 'Edit');
+      editBtn.type = 'button';
+      editBtn.addEventListener('click', () => openStopModal(city, day, stop));
+      actions.appendChild(editBtn);
+
+      card.appendChild(actions);
+      li.appendChild(card);
+
+      if (visIdx < shownStops.length - 1 && stop.transitNext) {
+        const conn = el('div', 'transit-connector');
+        conn.appendChild(el('span', 'transit-line'));
+        conn.appendChild(el('span', 'transit-pill', stop.transitNext));
+        li.appendChild(conn);
+      }
+
+      listEl.appendChild(li);
+    });
+  }
+
+  function renderInfoPane(city) {
+    const sheetLink = document.getElementById('sheet-link');
+    const safeSheet = safeHttpsUrl(state.payload && state.payload.sheetUrl);
+    if (safeSheet) {
+      sheetLink.href = safeSheet;
+      sheetLink.classList.remove('hidden');
+    } else {
+      sheetLink.classList.add('hidden');
+    }
+
+    const rangeEl = document.getElementById('city-date-range');
+    const infoAlert = document.getElementById('info-alert-copy');
+    const statsEl = document.getElementById('info-stats');
+    clearNode(statsEl);
+
+    if (city) {
+      rangeEl.textContent = `${city.name}${city.dateRange ? ' | ' + city.dateRange : ''}`;
+      if (city.alert) {
+        infoAlert.textContent = city.alert;
+        infoAlert.classList.remove('hidden');
+      } else {
+        infoAlert.classList.add('hidden');
+      }
+
+      const allStops = (city.days || []).flatMap((d) => d.stops || []);
+      const doneTotal = allStops.filter((s) => s.done).length;
+      const mustTotal = allStops.filter((s) => s.tier === '#1 Must').length;
+      const coordTotal = allStops.filter((s) => typeof s.lat === 'number' && typeof s.lng === 'number').length;
+
+      statsEl.appendChild(el('span', 'stat-chip', `${(city.days || []).length} days`));
+      statsEl.appendChild(el('span', 'stat-chip', `${doneTotal} / ${allStops.length} stops done`));
+      statsEl.appendChild(el('span', 'stat-chip', `${mustTotal} #1 Must`));
+      statsEl.appendChild(el('span', 'stat-chip', `${coordTotal} mapped pins`));
+    } else {
+      rangeEl.textContent = 'Connect your Apps Script Web App URL or explore Demo Mode.';
+      infoAlert.classList.add('hidden');
+    }
+
+    const skipsList = document.getElementById('skips-list');
+    const skipsEmpty = document.getElementById('skips-empty');
+    const skipsCount = document.getElementById('skips-count');
+    clearNode(skipsList);
+    const skips = (city && city.skips) || [];
+    skipsCount.textContent = String(skips.length);
+    if (!skips.length) {
+      skipsEmpty.classList.remove('hidden');
+    } else {
+      skipsEmpty.classList.add('hidden');
+      skips.forEach((sk) => {
+        const li = el('li', 'skip-item');
+        li.appendChild(el('div', 'skip-name', sk.name));
+        if (sk.reason) {
+          li.appendChild(el('div', 'skip-reason', sk.reason));
+        }
+        skipsList.appendChild(li);
+      });
+    }
+
+    const detail = document.getElementById('sync-detail-text');
+    const infoConnectBtn = document.getElementById('info-connect-btn');
+    const infoShareBtn = document.getElementById('info-share-btn');
+    if (state.config.apiUrl) {
+      const ts = state.lastSyncedAt ? state.lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'cached';
+      detail.textContent = `Connected to your private Google Sheet backend (${ts}). All changes sync two-way across iPhone, iPad, and Google Sheets.`;
+      infoConnectBtn.textContent = 'Connection & Share Settings';
+      infoShareBtn.classList.remove('hidden');
+    } else {
+      detail.textContent = 'Running built-in Tokyo Demo itinerary in browser storage. Connect your private Google Sheet Web App URL to sync your own trips.';
+      infoConnectBtn.textContent = 'Connect Google Sheet';
+      infoShareBtn.classList.add('hidden');
+    }
+  }
+
+  function ensureMap() {
+    if (state.map || typeof window.L === 'undefined') return;
+    const mapContainer = document.getElementById('map');
+    state.map = window.L.map(mapContainer, { zoomControl: true }).setView([40.758, -73.9855], 12);
+    state.tileLayer = window.L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+      subdomains: 'abcd',
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap &copy; CARTO',
+    }).addTo(state.map);
+    state.markersLayer = window.L.layerGroup().addTo(state.map);
+    state.polylineLayer = window.L.layerGroup().addTo(state.map);
+  }
+
+  function renderSelectedDock(city, day, stop) {
+    const dock = document.getElementById('selected-dock');
+    clearNode(dock);
+    if (!stop) {
+      dock.classList.add('hidden');
+      return;
+    }
+    dock.classList.remove('hidden');
+    const info = el('div', 'selected-dock-info');
+    info.appendChild(el('div', 'selected-dock-title', stop.name));
+    info.appendChild(el('div', 'selected-dock-sub', `${stop.time || 'Flex'}${stop.tier ? ' • ' + stop.tier : ''}`));
+
+    const acts = el('div', 'selected-dock-actions');
+    const appleA = el('a', 'map-btn apple', 'Apple');
+    appleA.href = safeHttpsUrl(stop.appleMapsUrl) || buildAppleMapsUrl(stop.name, city.name, stop.lat, stop.lng);
+    appleA.target = '_blank';
+    appleA.rel = 'noopener noreferrer';
+
+    const googleA = el('a', 'map-btn google', 'Google');
+    googleA.href = safeHttpsUrl(stop.mapsUrl) || buildGoogleMapsUrl(stop.name, city.name);
+    googleA.target = '_blank';
+    googleA.rel = 'noopener noreferrer';
+
+    acts.appendChild(appleA);
+    acts.appendChild(googleA);
+    dock.appendChild(info);
+    dock.appendChild(acts);
+  }
+
+  function buildPopupElement(city, stop) {
+    const box = el('div', 'popup-box');
+    box.appendChild(el('div', 'popup-title', stop.name));
+    box.appendChild(el('div', 'popup-meta', `${stop.time || 'Flex'}${stop.quickTip ? ' | ' + stop.quickTip : ''}`));
+    const links = el('div', 'popup-links');
+    const aLink = el('a', 'popup-link', 'Apple Maps');
+    aLink.href = safeHttpsUrl(stop.appleMapsUrl) || buildAppleMapsUrl(stop.name, city.name, stop.lat, stop.lng);
+    aLink.target = '_blank';
+    aLink.rel = 'noopener noreferrer';
+
+    const gLink = el('a', 'popup-link', 'Google Maps');
+    gLink.href = safeHttpsUrl(stop.mapsUrl) || buildGoogleMapsUrl(stop.name, city.name);
+    gLink.target = '_blank';
+    gLink.rel = 'noopener noreferrer';
+
+    links.appendChild(aLink);
+    links.appendChild(gLink);
+    box.appendChild(links);
+    return box;
+  }
+
+  let currentBoundsCoords = [];
+
+  function renderMap(city, day) {
+    ensureMap();
+    document.getElementById('map-title').textContent = day ? `${day.label} Map` : 'Route Map';
+    const fallback = document.getElementById('map-fallback');
+
+    if (!state.map) {
+      fallback.textContent = 'Interactive map library unavailable offline. Apple and Google Maps links remain active.';
+      fallback.classList.remove('hidden');
+      return;
+    }
+
+    state.markersLayer.clearLayers();
+    state.polylineLayer.clearLayers();
+    state.markersByKey.clear();
+    currentBoundsCoords = [];
+
+    if (!city || !day) {
+      fallback.classList.remove('hidden');
+      renderSelectedDock(null, null, null);
+      return;
+    }
+
+    const dayStops = day.stops || [];
+    const shown = filteredStops(day);
+    let selectedStopObj = null;
+
+    shown.forEach((stop) => {
+      const key = stopKey(city.name, day.label, stop);
+      if (state.selectedStopKey === key) {
+        selectedStopObj = stop;
+      }
+      if (typeof stop.lat !== 'number' || typeof stop.lng !== 'number' || !Number.isFinite(stop.lat) || !Number.isFinite(stop.lng)) {
+        return;
+      }
+      const dayIdx = dayStops.indexOf(stop);
+      const displayNum = dayIdx >= 0 ? dayIdx + 1 : 1;
+      const isSelected = state.selectedStopKey === key;
+      const pinEl = el(
+        'div',
+        'cf-pin' +
+          (stop.done ? ' done' : stop.tier === '#1 Must' ? ' must' : '') +
+          (isSelected ? ' selected' : ''),
+        String(displayNum)
+      );
+
+      const icon = window.L.divIcon({
+        className: '',
+        html: pinEl,
+        iconSize: [28, 28],
+        iconAnchor: [14, 14],
+        popupAnchor: [0, -14],
+      });
+
+      const marker = window.L.marker([stop.lat, stop.lng], { icon });
+      marker.bindPopup(buildPopupElement(city, stop));
+      marker.on('click', () => {
+        state.selectedStopKey = key;
+        renderSelectedDock(city, day, stop);
+        highlightSelectedCard(key);
+      });
+      marker.addTo(state.markersLayer);
+      state.markersByKey.set(key, { marker, stop });
+      currentBoundsCoords.push([stop.lat, stop.lng]);
+    });
+
+    if (currentBoundsCoords.length >= 2) {
+      window.L.polyline(currentBoundsCoords, {
+        color: '#2563EB',
+        weight: 3,
+        opacity: 0.72,
+        dashArray: '6 8',
+      }).addTo(state.polylineLayer);
+    }
+
+    if (currentBoundsCoords.length) {
+      fallback.classList.add('hidden');
+      fitMapToBounds();
+    } else {
+      fallback.textContent = 'No stops with coordinates for this view yet.';
+      fallback.classList.remove('hidden');
+    }
+    renderSelectedDock(city, day, selectedStopObj || shown[0] || null);
+  }
+
+  function fitMapToBounds() {
+    if (!state.map || !currentBoundsCoords.length) return;
+    if (currentBoundsCoords.length === 1) {
+      state.map.setView(currentBoundsCoords[0], 14);
+    } else {
+      state.map.fitBounds(currentBoundsCoords, { padding: [36, 36], maxZoom: 15 });
+    }
+  }
+
+  function highlightSelectedCard(key) {
+    document.querySelectorAll('.stop-card.selected').forEach((node) => node.classList.remove('selected'));
+    const items = document.querySelectorAll('.stop-item');
+    for (const item of items) {
+      if (item.dataset.stopKey === key) {
+        const card = item.querySelector('.stop-card');
+        if (card) card.classList.add('selected');
+        if (document.body.dataset.tab === 'plan' || window.innerWidth >= 820) {
+          item.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        break;
+      }
+    }
+  }
+
+  function focusStopOnMap(city, day, stop) {
+    const key = stopKey(city.name, day.label, stop);
+    state.selectedStopKey = key;
+    renderSelectedDock(city, day, stop);
+    highlightSelectedCard(key);
+    const entry = state.markersByKey.get(key);
+    if (entry && state.map) {
+      if (window.innerWidth < 820 && document.body.dataset.tab !== 'map') {
+        switchMobileTab('map');
+      }
+      setTimeout(() => {
+        if (!state.map) return;
+        state.map.invalidateSize();
+        state.map.setView([stop.lat, stop.lng], 15, { animate: true });
+        entry.marker.openPopup();
+      }, 80);
+    } else if (!entry) {
+      showToast('No coordinates set for this stop yet');
+    }
+  }
+
+  function render() {
+    const cities = (state.payload && state.payload.cities) || [];
+    const city = currentCity();
+    const day = currentDay(city);
+    renderTopBar(cities, city);
+    renderTimeline(city, day);
+    renderInfoPane(city);
+    renderMap(city, day);
+  }
+
+  function switchMobileTab(tab) {
+    document.body.dataset.tab = tab;
+    document.querySelectorAll('.nav-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.target === tab);
+    });
+    if (tab === 'map') {
+      setTimeout(() => {
+        if (state.map) {
+          state.map.invalidateSize();
+          fitMapToBounds();
+        }
+      }, 60);
+    }
+  }
+
+  /* Stop Modal */
+  function openStopModal(city, day, stop) {
+    if (!city) {
+      showToast('Load or select a city first');
+      return;
+    }
+    state.editingStop = stop ? { city, stop } : { city, stop: null };
+    state.deleteArmed = false;
+
+    const modal = document.getElementById('stop-modal-backdrop');
+    const title = document.getElementById('stop-modal-title');
+    const delBtn = document.getElementById('delete-stop-btn');
+    const dayOptions = document.getElementById('day-options');
+    clearNode(dayOptions);
+    (city.days || []).forEach((d) => {
+      const opt = document.createElement('option');
+      opt.value = d.label;
+      dayOptions.appendChild(opt);
+    });
+
+    document.getElementById('field-city').value = city.name;
+    document.getElementById('field-day').value = day ? day.label : ((city.days[0] && city.days[0].label) || 'Day 1');
+
+    if (stop) {
+      title.textContent = 'Edit Stop';
+      document.getElementById('field-time').value = stop.time || '';
+      document.getElementById('field-name').value = stop.name || '';
+      document.getElementById('field-tier').value = ['#1 Must', '#2 High', '#3 Flex'].includes(stop.tier) ? stop.tier : '#3 Flex';
+      document.getElementById('field-tag').value = stop.tag || '';
+      document.getElementById('field-transit').value = stop.transitNext || '';
+      document.getElementById('field-tip').value = stop.quickTip || '';
+      document.getElementById('field-notes').value = stop.fullNotes || '';
+      document.getElementById('field-lat').value = typeof stop.lat === 'number' ? String(stop.lat) : '';
+      document.getElementById('field-lng').value = typeof stop.lng === 'number' ? String(stop.lng) : '';
+      document.getElementById('field-maps-url').value = safeHttpsUrl(stop.mapsUrl);
+      delBtn.textContent = 'Delete';
+      delBtn.classList.remove('hidden');
+    } else {
+      title.textContent = 'Add Stop';
+      document.getElementById('field-time').value = 'Flex';
+      document.getElementById('field-name').value = '';
+      document.getElementById('field-tier').value = '#2 High';
+      document.getElementById('field-tag').value = 'Food';
+      document.getElementById('field-transit').value = '';
+      document.getElementById('field-tip').value = '';
+      document.getElementById('field-notes').value = '';
+      document.getElementById('field-lat').value = '';
+      document.getElementById('field-lng').value = '';
+      document.getElementById('field-maps-url').value = '';
+      delBtn.classList.add('hidden');
+    }
+
+    modal.classList.remove('hidden');
+  }
+
+  function closeStopModal() {
+    document.getElementById('stop-modal-backdrop').classList.add('hidden');
+    state.editingStop = null;
+    state.deleteArmed = false;
+  }
+
+  /* Connect & Share Modal */
+  function refreshShareBoxPreview() {
+    const apiUrl = safeHttpsUrl(document.getElementById('conn-api-url').value);
+    const key = document.getElementById('conn-access-key').value || '';
+    const box = document.getElementById('share-box');
+    const preview = document.getElementById('share-preview');
+    if (apiUrl) {
+      const urlObj = new URL(apiUrl);
+      preview.textContent = `${urlObj.origin}/.../exec (key ${key ? 'included in hash' : 'none'})`;
+      box.classList.remove('hidden');
+    } else {
+      box.classList.add('hidden');
+    }
+  }
+
+  function openConnectModal() {
+    document.getElementById('conn-api-url').value = state.config.apiUrl || '';
+    document.getElementById('conn-access-key').value = state.config.accessKey || '';
+    document.getElementById('reset-demo-btn').classList.toggle('hidden', Boolean(state.config.apiUrl));
+    document.getElementById('disconnect-btn').classList.toggle('hidden', !state.config.apiUrl);
+    refreshShareBoxPreview();
+    document.getElementById('connect-modal-backdrop').classList.remove('hidden');
+  }
+
+  function closeConnectModal() {
+    document.getElementById('connect-modal-backdrop').classList.add('hidden');
+  }
+
+  async function copyTextSafe(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_err) {
+        // Fallback below
+      }
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch (_err) {
+      ok = false;
+    }
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  function wireEvents() {
+    document.querySelectorAll('.nav-tab').forEach((btn) => {
+      btn.addEventListener('click', () => switchMobileTab(btn.dataset.target));
+    });
+
+    document.getElementById('sync-btn').addEventListener('click', () => {
+      if (!state.config.apiUrl) {
+        openConnectModal();
+      } else {
+        fetchLivePayload(false);
+      }
+    });
+
+    document.getElementById('fit-map-btn').addEventListener('click', fitMapToBounds);
+    document.getElementById('connect-btn').addEventListener('click', openConnectModal);
+    document.getElementById('info-connect-btn').addEventListener('click', openConnectModal);
+    document.getElementById('info-share-btn').addEventListener('click', async () => {
+      if (!state.config.apiUrl) return;
+      const ok = await copyTextSafe(buildPartnerShareUrl(state.config.apiUrl, state.config.accessKey));
+      showToast(ok ? 'Partner link copied! Send it via iMessage/WhatsApp.' : 'Copy failed; open settings to inspect');
+    });
+
+    const triggerAddStop = () => {
+      const city = currentCity();
+      openStopModal(city, currentDay(city), null);
+    };
+    document.getElementById('add-stop-header-btn').addEventListener('click', triggerAddStop);
+    document.getElementById('add-stop-day-btn').addEventListener('click', triggerAddStop);
+
+    document.getElementById('close-stop-modal').addEventListener('click', closeStopModal);
+    document.getElementById('cancel-stop-btn').addEventListener('click', closeStopModal);
+    document.getElementById('stop-modal-backdrop').addEventListener('click', (e) => {
+      if (e.target.id === 'stop-modal-backdrop') closeStopModal();
+    });
+
+    document.getElementById('stop-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!state.editingStop) return;
+      const { city, stop } = state.editingStop;
+      const dayVal = document.getElementById('field-day').value.trim();
+      const nameVal = document.getElementById('field-name').value.trim();
+      if (!dayVal || !nameVal) {
+        showToast('Day and Place Name are required');
+        return;
+      }
+
+      let latVal;
+      let lngVal;
+      try {
+        latVal = parseOptionalCoord(document.getElementById('field-lat').value, -90, 90);
+        lngVal = parseOptionalCoord(document.getElementById('field-lng').value, -180, 180);
+      } catch (err) {
+        showToast(err.message);
+        return;
+      }
+
+      const rawMapsUrl = document.getElementById('field-maps-url').value.trim();
+      const mapsUrl = rawMapsUrl ? safeHttpsUrl(rawMapsUrl) : '';
+      if (rawMapsUrl && !mapsUrl) {
+        showToast('Maps URL must start with https://');
+        return;
+      }
+
+      const body = {
+        action: stop ? 'edit' : 'add',
+        city: city.name,
+        day: dayVal,
+        time: document.getElementById('field-time').value.trim() || 'Flex',
+        name: nameVal,
+        tier: document.getElementById('field-tier').value,
+        tag: document.getElementById('field-tag').value.trim() || 'Shops',
+        transitNext: document.getElementById('field-transit').value.trim(),
+        quickTip: document.getElementById('field-tip').value.trim(),
+        fullNotes: document.getElementById('field-notes').value.trim(),
+        lat: latVal,
+        lng: lngVal,
+        mapsUrl,
+      };
+      if (stop) {
+        body.row = stop.row;
+        body.expectedName = stop.name;
+      }
+
+      try {
+        await postMutation(body);
+        closeStopModal();
+        showToast(stop ? 'Stop updated' : 'Stop added');
+      } catch (_err) {
+        // Error toast already shown
+      }
+    });
+
+    document.getElementById('delete-stop-btn').addEventListener('click', async () => {
+      if (!state.editingStop || !state.editingStop.stop) return;
+      const btn = document.getElementById('delete-stop-btn');
+      if (!state.deleteArmed) {
+        state.deleteArmed = true;
+        btn.textContent = 'Confirm delete?';
+        return;
+      }
+      const { city, stop } = state.editingStop;
+      try {
+        await postMutation({
+          action: 'delete',
+          city: city.name,
+          row: stop.row,
+          expectedName: stop.name,
+        });
+        closeStopModal();
+        showToast('Stop deleted');
+      } catch (_err) {
+        state.deleteArmed = false;
+        btn.textContent = 'Delete';
+      }
+    });
+
+    document.getElementById('close-connect-modal').addEventListener('click', closeConnectModal);
+    document.getElementById('connect-modal-backdrop').addEventListener('click', (e) => {
+      if (e.target.id === 'connect-modal-backdrop') closeConnectModal();
+    });
+    document.getElementById('conn-api-url').addEventListener('input', refreshShareBoxPreview);
+    document.getElementById('conn-access-key').addEventListener('input', refreshShareBoxPreview);
+
+    document.getElementById('copy-partner-link-btn').addEventListener('click', async () => {
+      const apiUrl = safeHttpsUrl(document.getElementById('conn-api-url').value);
+      const key = document.getElementById('conn-access-key').value || '';
+      if (!apiUrl) {
+        showToast('Enter a valid https:// Apps Script URL first');
+        return;
+      }
+      const ok = await copyTextSafe(buildPartnerShareUrl(apiUrl, key));
+      showToast(ok ? 'Partner share link copied!' : 'Could not copy to clipboard');
+    });
+
+    document.getElementById('connect-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const rawUrl = document.getElementById('conn-api-url').value.trim();
+      const cleanUrl = safeHttpsUrl(rawUrl);
+      if (!cleanUrl) {
+        showToast('Web App URL must start with https://');
+        return;
+      }
+      const key = document.getElementById('conn-access-key').value || '';
+      saveStoredConfig(cleanUrl, key);
+      state.payload = null;
+      state.selectedCityIdx = 0;
+      state.selectedDayIdx = 0;
+      closeConnectModal();
+      await fetchLivePayload(false);
+    });
+
+    document.getElementById('use-demo-btn').addEventListener('click', () => {
+      saveStoredConfig('', '');
+      state.selectedCityIdx = 0;
+      state.selectedDayIdx = 0;
+      state.selectedFilter = 'All';
+      state.payload = loadDemoPayload();
+      setSyncIndicator('demo', 'Demo');
+      closeConnectModal();
+      render();
+      showToast('Switched to Demo Mode');
+    });
+
+    document.getElementById('reset-demo-btn').addEventListener('click', () => {
+      const fresh = makeDemoPayload();
+      saveDemoPayload(fresh);
+      state.selectedCityIdx = 0;
+      state.selectedDayIdx = 0;
+      state.selectedFilter = 'All';
+      state.payload = fresh;
+      closeConnectModal();
+      render();
+      showToast('Demo itinerary reset');
+    });
+
+    document.getElementById('disconnect-btn').addEventListener('click', () => {
+      saveStoredConfig('', '');
+      localStorage.removeItem(CACHE_KEY);
+      state.selectedCityIdx = 0;
+      state.selectedDayIdx = 0;
+      state.payload = loadDemoPayload();
+      setSyncIndicator('demo', 'Demo');
+      closeConnectModal();
+      render();
+      showToast('Cleared saved sheet settings');
+    });
+
+    const handleResize = () => {
+      if (state.map) {
+        state.map.invalidateSize();
+      }
+    };
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', () => setTimeout(handleResize, 200));
+  }
+
+  function registerServiceWorker() {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+  }
+
+  function init() {
+    loadStoredConfig();
+    checkPartnerHashAutoConnect();
+    wireEvents();
+    registerServiceWorker();
+
+    if (state.config.apiUrl) {
+      const cached = loadLiveCache();
+      if (cached && cached.payload) {
+        state.payload = cached.payload;
+        render();
+      }
+      fetchLivePayload(true);
+    } else {
+      state.payload = loadDemoPayload();
+      setSyncIndicator('demo', 'Demo');
+      render();
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+})();
