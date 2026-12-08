@@ -19,6 +19,7 @@
   const DEMO_KEY = 'cityflow_demo_v1';
   const BUNDLE_KEY_STORAGE = 'cityflow_bundle_key_v1';
   const BUNDLE_LOCAL_STORAGE = 'cityflow_bundle_local_v1';
+  const ALT_OPS_STORAGE = 'cityflow_alt_ops_v1';
   const BUNDLE_DONE_STORAGE = 'cityflow_bundle_done_v1';
   const THEME_KEY = 'cityflow_theme';
   const WIDE_QUERY = '(min-width: 820px)';
@@ -538,8 +539,9 @@
   }
 
   function parseStructuredPlaceDetails(stop, cityName) {
-    const raw = String(stop.fullNotes || '').trim();
+    const raw = CityAlternatives.mainNotes(stop.fullNotes).trim();
     const result = {
+      alternatives: CityAlternatives.parse(stop.fullNotes),
       google: null, // { ratingText, countText, extra }
       facts: [],
       orderTitle: 'What to order',
@@ -670,7 +672,7 @@
     // Legacy free-text fallback
     const { subStops, remainder } = extractSubStops(raw, cityName);
     result.subStops = subStops;
-    result.facts = extractCriticalFacts(stop, subStops.length > 0);
+    result.facts = extractCriticalFacts(Object.assign({}, stop, { fullNotes: raw }), subStops.length > 0);
     result.logistics = remainder;
     return result;
   }
@@ -1255,6 +1257,80 @@
     });
   }
 
+  // Swaps and alternative edits made on the phone live only in this browser's
+  // copy of an encrypted bundle. Log them by day and place name so they can be
+  // replayed on a newer bundle; an op whose stop or alternative is gone (the
+  // plan changed) is dropped.
+  function loadAltOps() {
+    try {
+      const ops = JSON.parse(localStorage.getItem(ALT_OPS_STORAGE) || '[]');
+      return Array.isArray(ops) ? ops : [];
+    } catch (_err) {
+      return [];
+    }
+  }
+
+  function saveAltOps(ops) {
+    try {
+      if (ops.length) localStorage.setItem(ALT_OPS_STORAGE, JSON.stringify(ops.slice(-80)));
+      else localStorage.removeItem(ALT_OPS_STORAGE);
+    } catch (_err) {
+      // Storage full or blocked: the change still applies to this copy
+    }
+  }
+
+  function logAltOp(op, undo) {
+    if (!S.bundleKey.peek() || S.config.peek().apiUrl) return;
+    const ops = loadAltOps();
+    if (undo) {
+      const key = JSON.stringify(op);
+      for (let i = ops.length - 1; i >= 0; i -= 1) {
+        if (JSON.stringify(ops[i]) === key) {
+          ops.splice(i, 1);
+          saveAltOps(ops);
+          return;
+        }
+      }
+      return;
+    }
+    ops.push(op);
+    saveAltOps(ops);
+  }
+
+  function replayAltOps(payload) {
+    const ops = loadAltOps();
+    if (!ops.length) return;
+    const kept = [];
+    ops.forEach((op) => {
+      const c = payload.cities.find((x) => x.name === op.city);
+      const d = c && (c.days || []).find((x) => x.label === op.day);
+      const stop = d && d.stops.find((x) => x.name === (op.kind === 'swap' ? op.from : op.stop));
+      if (!stop) return;
+      const alts = CityAlternatives.parse(stop.fullNotes);
+      const patch = (fields, prevPatch) => applyLocalMutation(payload, {
+        action: 'patch', city: c.name, row: stop.row, fields,
+        transit: prevPatch ? { [prevPatch.row]: prevPatch.transitNext } : {},
+      });
+      if (op.kind === 'swap') {
+        const plan = planSwap(stop, d.stops, alts.findIndex((a) => a.name === op.to));
+        if (!plan) return;
+        patch(plan.fields, plan.prevPatch);
+      } else if (op.kind === 'add') {
+        const alt = CityAlternatives.parse(`Alternatives:\n${op.alt}`)[0];
+        if (!alt) return;
+        if (!alts.some((a) => a.name === alt.name)) patch({ fullNotes: CityAlternatives.add(stop, alt) });
+      } else if (op.kind === 'remove') {
+        const idx = alts.findIndex((a) => a.name === op.name);
+        if (idx < 0) return;
+        patch({ fullNotes: CityAlternatives.remove(stop, idx) });
+      } else {
+        return;
+      }
+      kept.push(op);
+    });
+    saveAltOps(kept);
+  }
+
   function saveBundleLocal(baseUpdatedAt, payload) {
     try {
       localStorage.setItem(
@@ -1572,6 +1648,7 @@
       } else {
         applyDoneMapToPayload(decrypted, loadBundleDoneMap());
         carryOverLocalAdds(localSaved && localSaved.payload, decrypted);
+        replayAltOps(decrypted);
         normalizePayloadSchedule(decrypted, false);
         saveBundleLocal(serverUpdated, decrypted);
         if (localSaved && !quiet) {
@@ -1730,6 +1807,32 @@
           break;
         }
       }
+    } else if (body.action === 'patch') {
+      let target = null;
+      for (const day of city.days) {
+        target = day.stops.find((st) => st.row === body.row) || null;
+        if (target) break;
+      }
+      if (!target) throw new Error('Stop not found');
+      const f = body.fields || {};
+      ['name', 'quickTip', 'tag', 'fullNotes', 'transitNext', 'mapsUrl'].forEach((k) => {
+        if (typeof f[k] === 'string') target[k] = f[k];
+      });
+      ['lat', 'lng'].forEach((k) => {
+        if (!(k in f)) return;
+        const n = f[k] === null || f[k] === '' ? NaN : Number(f[k]);
+        target[k] = Number.isFinite(n) ? n : null;
+      });
+      if ('name' in f || 'lat' in f || 'mapsUrl' in f) {
+        target.mapsUrl = safeHttpsUrl(target.mapsUrl) || buildGoogleMapsUrl(target.name, city.name);
+        target.appleMapsUrl = buildAppleMapsUrl(target.name, city.name, target.lat, target.lng);
+      }
+      for (const day of city.days) {
+        Object.keys(body.transit || {}).forEach((row) => {
+          const st = day.stops.find((x) => String(x.row) === row);
+          if (st) st.transitNext = body.transit[row];
+        });
+      }
     } else if (body.action === 'reorder') {
       const day = city.days.find((d) => d.label === body.day) || city.days.find((d) => d.stops.some((st) => st.row === body.row));
       if (day) {
@@ -1861,6 +1964,52 @@
       out[st.row] = newNext ? estimateLeg(st, newNext) : '';
     });
     return out;
+  }
+
+  // Fields for swapping alternative `index` into `stop`: legs out of and into
+  // the slot are re-estimated from the pins when the place moves.
+  function planSwap(stop, stops, index) {
+    const res = CityAlternatives.swap(stop, index);
+    if (!res) return null;
+    const at = stops.indexOf(stop);
+    const prev = at > 0 ? stops[at - 1] : null;
+    const next = at >= 0 && at < stops.length - 1 ? stops[at + 1] : null;
+    const placed = Object.assign({}, stop, res.fields);
+    const fields = Object.assign({}, res.fields, {
+      transitNext: next ? res.nextLeg || estimateLeg(placed, next) || stop.transitNext || '' : res.nextLeg,
+    });
+    const prevLeg = prev && hasCoords(prev) && hasCoords(placed) ? estimateLeg(prev, placed) : '';
+    const prevPatch = prevLeg ? { row: prev.row, name: prev.name, mapsUrl: prev.mapsUrl, transitNext: prevLeg } : null;
+    return { res, prev, placed, fields, prevPatch };
+  }
+
+  // Swaps and alternative edits touch a few fields of one stop, and maybe the
+  // leg of the stop before it. Local copies take it in one step; the Sheet
+  // gets an edit per row, shown at once and confirmed by the reply.
+  async function persistPatch(cityName, target, fields, prevPatch) {
+    const body = {
+      action: 'patch', city: cityName, row: target.row, expectedName: target.name, fields,
+      transit: prevPatch ? { [prevPatch.row]: prevPatch.transitNext } : {},
+    };
+    if (!S.config.peek().apiUrl) return postMutation(body);
+    // The optimistic update below renames the stop in place, so read what
+    // the Sheet row holds now first.
+    const sheetEdit = Object.assign({ action: 'edit', city: cityName, row: target.row, expectedName: target.name, mapsUrl: target.mapsUrl || '' }, fields);
+    applyLocalMutation(S.payload.peek(), body);
+    S.payload.set(S.payload.peek());
+    setSyncIndicator('busy', 'Saving...');
+    try {
+      let res = await sheetRequest(sheetEdit);
+      if (!res.conflict && prevPatch) {
+        res = await sheetRequest({ action: 'edit', city: cityName, row: prevPatch.row, expectedName: prevPatch.name, transitNext: prevPatch.transitNext, mapsUrl: prevPatch.mapsUrl || '' });
+      }
+      applySheetResult(res);
+      return res;
+    } catch (err) {
+      setSyncIndicator('err', 'Save error');
+      showToast(`Could not save: ${err.message || err}`);
+      throw err;
+    }
   }
 
   /* =====================================================================
@@ -2160,6 +2309,20 @@
 
   let focusSeq = 0;
 
+  // A stop's key includes its name, so a swap gives the card a new key. Carry
+  // the open and selected state across so the card stays where it was.
+  function rekeyStop(oldKey, newKey) {
+    if (oldKey === newKey) return;
+    const exp = S.expanded.peek();
+    if (exp.has(oldKey)) {
+      const next = new Set(exp);
+      next.delete(oldKey);
+      next.add(newKey);
+      S.expanded.set(next);
+    }
+    if (S.selectedKey.peek() === oldKey) S.selectedKey.set(newKey);
+  }
+
   const actions = {
     selectCity(idx) {
       const list = cities.peek();
@@ -2237,6 +2400,59 @@
           showToast(`Moved ${label} to stop ${to + 1}`, 'ok', {
             label: 'Undo',
             run: () => persistReorder(Object.assign({}, body, { toIndex: from, transit: before }), to, from).catch(() => {}),
+          });
+        })
+        .catch(() => {});
+    },
+    // Swap alternative `index` into the stop's time block. The old pick
+    // becomes an alternative, legs to and from the slot are re-estimated,
+    // and Undo puts everything back.
+    swapAlternative(stop, index) {
+      const c = city.peek();
+      const d = day.peek();
+      if (!c || !d) return;
+      const plan = planSwap(stop, d.stops, index);
+      if (!plan) return;
+      const { res, prev, placed, fields, prevPatch } = plan;
+      const op = { kind: 'swap', city: c.name, day: d.label, from: stop.name, to: placed.name };
+      const before = {
+        name: stop.name, quickTip: stop.quickTip || '', tag: stop.tag || '', fullNotes: stop.fullNotes || '',
+        transitNext: stop.transitNext || '', lat: stop.lat, lng: stop.lng, mapsUrl: stop.mapsUrl || '',
+      };
+      const prevUndo = prevPatch ? Object.assign({}, prevPatch, { transitNext: prev.transitNext || '' }) : null;
+      const oldKey = stopKey(c.name, d.label, stop);
+      const newKey = stopKey(c.name, d.label, placed);
+      const run = (target, f, pp, fromKey, toKey) => {
+        let p;
+        batch(() => {
+          p = persistPatch(c.name, target, f, pp);
+          rekeyStop(fromKey, toKey);
+        });
+        return p;
+      };
+      run(stop, fields, prevPatch, oldKey, newKey)
+        .then(() => {
+          logAltOp(op);
+          showToast(`Swapped in ${res.promoted.name.split(':')[0]}`, 'ok', {
+            label: 'Undo',
+            run: () => run(placed, before, prevUndo, newKey, oldKey).then(() => logAltOp(op, true)).catch(() => {}),
+          });
+        })
+        .catch(() => {});
+    },
+    removeAlternative(stop, index) {
+      const c = city.peek();
+      const alt = CityAlternatives.parse(stop.fullNotes)[index];
+      if (!c || !alt) return;
+      const before = stop.fullNotes || '';
+      const d = day.peek();
+      const op = { kind: 'remove', city: c.name, day: d ? d.label : '', stop: stop.name, name: alt.name };
+      persistPatch(c.name, stop, { fullNotes: CityAlternatives.remove(stop, index) }, null)
+        .then(() => {
+          logAltOp(op);
+          showToast(`Removed ${alt.name.split(':')[0]}`, 'ok', {
+            label: 'Undo',
+            run: () => persistPatch(c.name, stop, { fullNotes: before }, null).then(() => logAltOp(op, true)).catch(() => {}),
           });
         })
         .catch(() => {});
@@ -2658,11 +2874,94 @@
       hasCoords(stop)
         ? h('button', { class: 'qa', type: 'button', onClick: () => actions.focusStop(stop) }, h('span', { class: 'qa-icon' }, icon('map')), h('span', { class: 'qa-label' }, 'On map'))
         : h('button', { class: 'qa', type: 'button', onClick: () => openStopModal(city.peek(), day.peek(), stop) }, h('span', { class: 'qa-icon' }, icon('pencil')), h('span', { class: 'qa-label' }, 'Edit'))));
+    parts.push(buildAlternatives(p, details));
     parts.push(h('div', { class: 'card-foot' },
       h('button', { class: 'text-btn', type: 'button', onClick: () => openStopModal(city.peek(), day.peek(), stop) }, icon('pencil'), 'Edit stop'),
       canReorder && dayCount > 1 ? h('span', { class: 'foot-hint' }, icon('grip'), 'Drag the handle to reorder') : null));
 
     return parts;
+  }
+
+  const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+  function slotContext(p) {
+    const start = parseStartMinutes(p.stop.time);
+    const date = window.PlacePlanner && p.dayLabel ? PlacePlanner.dateForDayLabel(p.dayLabel, new Date()) : null;
+    return {
+      prev: p.prevStop,
+      next: p.nextStop,
+      weekday: date ? date.getDay() : null,
+      startMins: Number.isFinite(start) ? start : null,
+    };
+  }
+
+  function buildAlternatives(p, details) {
+    const { stop, cityName } = p;
+    const alts = details.alternatives;
+    const t = timeParts(stop.time);
+    const slot = /\d/.test(t.start) ? t.start : 'this slot';
+    if (!alts.length) {
+      return h('button', { class: 'alts-empty', type: 'button', onClick: () => openAltSearch(stop) },
+        h('span', { class: 'alts-empty-icon' }, icon('swap')),
+        h('span', { class: 'alts-empty-text' }, h('strong', {}, 'Add an alternative'), h('span', {}, `A backup for ${slot} in case plans change`)),
+        icon('plus', 'alts-empty-plus'));
+    }
+    const ctx = slotContext(p);
+    const here = CityAlternatives.fromStop(stop);
+    here.hours = details.facts.filter((f) => /hour|cutoff/i.test(f.label)).map((f) => f.value).join('; ');
+    const { current, ranked } = CityAlternatives.rank(here, alts, ctx);
+    const when = [ctx.weekday !== null ? WEEKDAY_NAMES[ctx.weekday] : '', /\d/.test(t.start) ? t.start : ''].filter(Boolean).join(' at ');
+    const shut = current.open.state === 'closed' || current.open.state === 'opens';
+    return h('section', { class: 'alts' },
+      h('div', { class: 'alts-head' },
+        h('div', { class: 'note-head' }, icon('swap'), `Alternatives for ${slot}`),
+        h('button', { class: 'text-btn alts-add', type: 'button', onClick: () => openAltSearch(stop) }, icon('plus'), 'Add')),
+      h('p', { class: 'alts-sub' }, `Ranked${when ? ` for ${when}` : ''} by rating, detour from your route and opening hours.`),
+      shut ? h('p', { class: 'alts-warn' }, icon('alert'), `${stop.name.split(':')[0]} may be shut then (${current.open.label}). Swap in an open one below.`) : null,
+      h('ol', { class: 'alt-list' }, ranked.map((r) => buildAltRow(r, stop, cityName))));
+  }
+
+  function buildAltRow(r, stop, cityName) {
+    const alt = r.alt;
+    const photo = alt.notes ? parseStructuredPlaceDetails({ fullNotes: alt.notes, tier: '' }, cityName).photos[0] : null;
+    const media = h('span', { class: `alt-media tone-${tagTone(alt.tag)}` + (photo ? '' : ' is-empty') },
+      photo ? h('img', { src: photo.url, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' }) : icon(tagIcon(alt.tag)),
+      h('span', { class: 'alt-rank' }, `#${r.rank}`));
+    const img = media.querySelector('img');
+    if (img) img.addEventListener('error', () => {
+      img.remove();
+      media.classList.add('is-empty');
+      media.prepend(icon(tagIcon(alt.tag)));
+    });
+    const closed = r.open.state === 'closed' || r.open.state === 'opens';
+    return h('li', { class: 'alt' + (r.rank === 1 && !closed ? ' is-top' : '') + (closed ? ' is-shut' : '') },
+      media,
+      h('div', { class: 'alt-body' },
+        externalLink('alt-name', placeUrl(alt, cityName), [alt.name]),
+        alt.tip ? h('p', { class: 'alt-tip' }, alt.tip) : null),
+      h('button', { class: 'alt-swap', type: 'button', 'aria-label': `Swap in ${alt.name}`, onClick: () => actions.swapAlternative(stop, alt.index) },
+        icon('swap'), h('span', {}, 'Swap')),
+      r.chips.length || r.beatsCurrent
+        ? h('div', { class: 'alt-chips' },
+          r.beatsCurrent ? h('span', { class: 'alt-chip alt-flag' }, icon('sparkle'), 'Better fit') : null,
+          r.chips.map((chip) => h('span', { class: `alt-chip${chip.tone ? ` tone-${chip.tone}` : ''}` }, chip.text)))
+        : null,
+      h('div', { class: 'alt-links' },
+        externalLink('alt-link', buildGoogleDirectionsUrl(null, alt, cityName, ''), [icon('directions'), 'Directions']),
+        externalLink('alt-link', placeUrl(alt, cityName), [icon('pin'), 'Google']),
+        h('button', { class: 'alt-link is-quiet', type: 'button', onClick: () => actions.removeAlternative(stop, alt.index) }, icon('x'), 'Remove')));
+  }
+
+  // Open the card if needed, then bring its ranked alternatives into view.
+  function showAlternatives(rec) {
+    const wasOpen = rec.props.expanded;
+    if (!wasOpen) actions.toggleStop(rec.node.dataset.key);
+    setTimeout(() => {
+      const target = rec.body.querySelector('.alts');
+      if (!target) return;
+      const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' });
+    }, wasOpen ? 0 : 380);
   }
 
   function createStopRow(item, key, index) {
@@ -2737,6 +3036,15 @@
           details.google.countText ? h('span', { class: 'meta-muted' }, `(${details.google.countText})`) : null));
       }
       if (details.subStops.length) metaParts.push(h('span', { class: 'meta-muted' }, plural(details.subStops.length, 'stop')));
+      if (details.alternatives.length) {
+        const label = plural(details.alternatives.length, 'alternative');
+        const pill = h('button', { class: 'meta-alts', type: 'button', 'aria-label': `Show ${label}` }, icon('swap'), label);
+        pill.addEventListener('click', (e) => {
+          e.stopPropagation();
+          showAlternatives(rec);
+        });
+        metaParts.push(pill);
+      }
       fill(rec.meta, ...metaParts);
       const photo = details.photos[0];
       fill(rec.thumb);
@@ -2764,7 +3072,7 @@
     rec.handle.disabled = !(p.canReorder && p.dayCount > 1);
 
     if (p.expanded) {
-      const bsig = [rec.headSig, p.prevStop ? stopSignature(p.prevStop) : '', p.canReorder, p.dayCount].join('|');
+      const bsig = [rec.headSig, p.prevStop ? stopSignature(p.prevStop) : '', p.nextStop ? stopSignature(p.nextStop) : '', p.dayLabel, p.canReorder, p.dayCount].join('|');
       if (bsig !== rec.bodySig) {
         rec.bodySig = bsig;
         fill(rec.body, ...buildStopBody(p));
@@ -2991,6 +3299,7 @@
           canReorder: filter === 'All',
           dayIdx,
           dayCount: all.length,
+          dayLabel: d.label,
         });
         if (visIdx < shown.length - 1) {
           let hop = stop.transitNext || '';
@@ -3578,7 +3887,14 @@
     };
   }
 
-  function openPlaceModal() {
+  // altFor: { row, name, time, dayLabel } when adding an alternative to a stop.
+  function openAltSearch(stop) {
+    const d = day.peek();
+    if (!stop || !d) return;
+    openPlaceModal({ row: stop.row, name: stop.name.split(':')[0], time: stop.time, dayLabel: d.label });
+  }
+
+  function openPlaceModal(altFor) {
     const c = city.peek();
     if (!c) {
       showToast('Load or select a city first', 'info');
@@ -3593,6 +3909,7 @@
       plan: null,
       choice: 0,
       adding: false,
+      altFor: altFor || null,
       note: window.PlaceLookup && PlaceLookup.getKey()
         ? `Searching Google near ${cityLabel(c.name)}`
         : `Searching OpenStreetMap near ${cityLabel(c.name)}. Add a Google key in Settings for ratings and photos.`,
@@ -3623,6 +3940,10 @@
     patchPlace({ picked: i, phase: 'planning', note: `Planning ${r.name}…`, details: null, plan: null });
     try {
       const details = await PlaceLookup.details(r);
+      if (place.peek().altFor) {
+        patchPlace({ phase: 'planned', details, plan: { options: [], alt: true }, choice: 0, note: `Details from ${details.source}` });
+        return;
+      }
       const profile = PlacePlanner.profileForTypes(details.types);
       const plan = PlacePlanner.planPlacement(c.days || [], { lat: details.lat, lng: details.lng, hours: details.hours, profile }, new Date());
       patchPlace({ phase: 'planned', details, plan, choice: 0, note: `Details from ${details.source}` });
@@ -3653,6 +3974,13 @@
       const planEl = $('place-plan');
       const addBtn = $('place-add-btn');
       const d = st.details;
+      const alt = st.altFor;
+      setText($('place-modal-title'), alt ? 'Add an alternative' : 'Add a place');
+      setText($('place-modal-sub'), alt ? `A backup for ${alt.name} at ${timeParts(alt.time).start}. City Flow ranks it with the others.` : 'Find it and City Flow slots it into the best day and gap.');
+      setText($('place-plan-eyebrow'), alt ? 'How it compares' : 'Where it fits best');
+      setText(addBtn, alt ? 'Add as alternative' : 'Add to plan');
+      setHidden($('place-manual-btn'), Boolean(alt));
+      setHidden($('place-options'), Boolean(alt));
       if (!d || !st.plan) {
         setHidden(planEl, true);
         addBtn.disabled = true;
@@ -3667,8 +3995,16 @@
         h('div', { class: 'place-preview-media' + (photo ? '' : ' is-empty') }, photo ? h('img', { src: photo.url, alt: '', referrerpolicy: 'no-referrer' }) : icon('image')),
         h('div', { class: 'place-preview-text' }, h('strong', {}, d.name), meta.length ? h('span', { class: 'place-preview-meta' }, meta) : null, d.address ? h('span', { class: 'place-preview-addr' }, d.address) : null));
 
-      const opts = st.plan.options || [];
       const reasons = $('place-reasons');
+      if (alt) {
+        const target = findStopByRow(alt.row);
+        const chips = target ? altPreviewChips(target.stop, target.index, target.stops, alt.dayLabel, d) : [];
+        fill(reasons, ...chips.map((chip) => h('li', { class: chip.tone === 'bad' ? 'tone-err' : '' }, icon(chip.tone === 'bad' ? 'alert' : 'check'), chip.text)),
+          chips.length ? null : h('li', { class: 'muted' }, icon('swap'), 'Saved under the stop as a ranked alternative.'));
+        addBtn.disabled = st.adding || !target;
+        return;
+      }
+      const opts = st.plan.options || [];
       if (!opts.length) {
         fill($('place-options'));
         fill(reasons, h('li', { class: 'tone-err' }, icon('alert'), 'No open slot on the remaining days.'),
@@ -3688,9 +4024,65 @@
     });
   }
 
+  function findStopByRow(row) {
+    const d = day.peek();
+    const stops = (d && d.stops) || [];
+    const index = stops.findIndex((s) => s.row === row);
+    return index >= 0 ? { stop: stops[index], index, stops } : null;
+  }
+
+  function altFromDetails(details, stop, dayLabel, cityName) {
+    const built = PlacePlanner.buildStop(details, { dayLabel, time: stop.time }, cityName);
+    return {
+      name: details.name,
+      rating: typeof details.rating === 'number' ? details.rating : null,
+      reviews: typeof details.ratingCount === 'number' ? details.ratingCount : null,
+      tag: built.tag,
+      tip: cleanQuickTip(built.quickTip),
+      lat: details.lat,
+      lng: details.lng,
+      mapsUrl: built.mapsUrl,
+      notes: built.fullNotes.split('\n').filter((l) => !/^(Added in City Flow|Getting here:)/.test(l)).join('\n'),
+    };
+  }
+
+  function altPreviewChips(stop, index, stops, dayLabel, details) {
+    const c = city.peek();
+    const alt = Object.assign({ index: 0 }, altFromDetails(details, stop, dayLabel, c ? c.name : ''));
+    alt.hours = (alt.notes.match(/^Hours:\s*(.+)$/m) || [])[1] || '';
+    const ctx = slotContext({ stop, dayLabel, prevStop: stops[index - 1] || null, nextStop: stops[index + 1] || null });
+    const { ranked } = CityAlternatives.rank(CityAlternatives.fromStop(stop), [alt], ctx);
+    return ranked[0] ? ranked[0].chips : [];
+  }
+
+  async function addAlternativePlace() {
+    const c = city.peek();
+    const st = place.peek();
+    const target = st.altFor && findStopByRow(st.altFor.row);
+    if (!c || !target || !st.details) return;
+    const alt = altFromDetails(st.details, target.stop, st.altFor.dayLabel, c.name);
+    patchPlace({ adding: true });
+    try {
+      await persistPatch(c.name, target.stop, { fullNotes: CityAlternatives.add(target.stop, alt) }, null);
+      logAltOp({ kind: 'add', city: c.name, day: st.altFor.dayLabel, stop: target.stop.name, alt: CityAlternatives.serializeAlt(alt) });
+      const key = stopKey(c.name, st.altFor.dayLabel, target.stop);
+      batch(() => {
+        const exp = new Set(S.expanded.peek());
+        exp.add(key);
+        S.expanded.set(exp);
+        actions.closeModal();
+      });
+      showToast(`Added ${alt.name} as an alternative`);
+    } catch (err) {
+      patchPlace({ adding: false });
+      showToast(`Could not add: ${err.message || err}`);
+    }
+  }
+
   async function addPlannedPlace() {
     const c = city.peek();
     const st = place.peek();
+    if (st.altFor) return addAlternativePlace();
     const opts = (st.plan && st.plan.options) || [];
     const o = opts[st.choice];
     if (!c || !o || !st.details) return;
@@ -3921,7 +4313,7 @@
     });
 
     wirePlaceModal();
-    $('add-stop-header-btn').addEventListener('click', openPlaceModal);
+    $('add-stop-header-btn').addEventListener('click', () => openPlaceModal());
 
     $('sort-time-btn').addEventListener('click', async () => {
       const c = city.peek();
@@ -4053,6 +4445,7 @@
     $('reset-bundle-local-btn').addEventListener('click', async () => {
       localStorage.removeItem(BUNDLE_LOCAL_STORAGE);
       localStorage.removeItem(BUNDLE_DONE_STORAGE);
+      localStorage.removeItem(ALT_OPS_STORAGE);
       actions.closeModal();
       if (S.bundleKey.peek()) {
         dayPickedByUser = false;
@@ -4124,6 +4517,7 @@
       localStorage.removeItem(CACHE_KEY);
       localStorage.removeItem(BUNDLE_LOCAL_STORAGE);
       localStorage.removeItem(BUNDLE_DONE_STORAGE);
+      localStorage.removeItem(ALT_OPS_STORAGE);
       batch(() => {
         saveStoredConfig('', '');
         saveStoredBundleKey('');
