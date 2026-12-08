@@ -85,7 +85,7 @@
             <p class="day-meta" id="day-meta"></p>
           </div>
           <div class="day-header-right">
-            <span class="progress-text" id="progress-text">0 / 0 done</span>
+            <span class="progress-text" id="progress-text">Day Guide</span>
             <button type="button" class="ghost-btn tiny-btn hidden" id="sort-time-btn" title="Sort stops chronologically">Sort by time</button>
           </div>
         </div>
@@ -154,7 +154,7 @@
         <circle cx="3.5" cy="12" r="1"></circle>
         <circle cx="3.5" cy="18" r="1"></circle>
       </svg>
-      <span>Plan</span>
+      <span>Guide</span>
     </button>
     <button type="button" class="nav-tab" data-target="map">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -331,6 +331,28 @@
       </form>
     </div>
   </div>
+
+  <dialog class="photo-lightbox" id="photo-lightbox" aria-label="Photo viewer">
+    <div class="lightbox-frame">
+      <div class="lightbox-top">
+        <div class="lightbox-meta">
+          <span class="lightbox-tag" id="lightbox-tag"></span>
+          <span class="lightbox-counter" id="lightbox-counter"></span>
+        </div>
+        <button type="button" class="lightbox-close" id="lightbox-close" aria-label="Close photo">✕</button>
+      </div>
+      <div class="lightbox-stage">
+        <img id="lightbox-img" src="" alt="" referrerpolicy="no-referrer">
+      </div>
+      <div class="lightbox-bottom">
+        <p class="lightbox-caption" id="lightbox-caption"></p>
+        <div class="lightbox-controls" id="lightbox-controls">
+          <button type="button" class="lightbox-nav-btn" id="lightbox-prev" aria-label="Previous photo">‹</button>
+          <button type="button" class="lightbox-nav-btn" id="lightbox-next" aria-label="Next photo">›</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
