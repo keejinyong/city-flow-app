@@ -326,6 +326,131 @@
     return { subStops: [], remainder: notes };
   }
 
+  function buildGoogleDirectionsUrl(originStop, destStop, cityName, transitText) {
+    const hasOrigin = originStop && typeof originStop.lat === 'number' && typeof originStop.lng === 'number';
+    const hasDest = destStop && typeof destStop.lat === 'number' && typeof destStop.lng === 'number';
+    if (!hasOrigin || !hasDest) return '';
+    const isWalk = /\bwalk\b/i.test(String(transitText || '')) && !/\b(train|subway|exp|lirr|airtrain|uber|bus|ferry)\b/i.test(String(transitText || ''));
+    const mode = isWalk ? 'walking' : 'transit';
+    return (
+      'https://www.google.com/maps/dir/?api=1' +
+      `&origin=${encodeURIComponent(`${originStop.lat},${originStop.lng}`)}` +
+      `&destination=${encodeURIComponent(`${destStop.lat},${destStop.lng}`)}` +
+      `&travelmode=${mode}`
+    );
+  }
+
+  function parseStructuredPlaceDetails(stop, cityName) {
+    const raw = String(stop.fullNotes || '').trim();
+    const result = {
+      google: null, // { ratingText, countText, extra }
+      facts: [],
+      orderTitle: 'What to order',
+      orderText: '',
+      communityText: '',
+      gettingHere: '',
+      subStops: [],
+      logistics: '',
+      usedStructured: false,
+    };
+    if (!raw) return result;
+
+    const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const hasLabeledLines = lines.some((l) =>
+      /^(Google|Reviews|Address|Hours|Cutoff|Cost|Tax|Heads up|What to order|What to look for|Must see|Community|Getting here|Logistics|Stops):/i.test(l)
+    );
+
+    if (hasLabeledLines) {
+      result.usedStructured = true;
+      let inStops = false;
+      const extraNotes = [];
+
+      lines.forEach((line) => {
+        if (/^Stops:/i.test(line)) {
+          inStops = true;
+          const rest = line.replace(/^Stops:\s*/i, '').trim();
+          if (rest) extraNotes.push(rest);
+          return;
+        }
+        if (inStops && /^[-•*]\s+/.test(line)) {
+          const body = line.replace(/^[-•*]\s+/, '').trim();
+          // Format: Name [4.8★, 240 reviews] | Address & hours | Order/look for | Community
+          const parts = body.split(/\s*\|\s*/).map((p) => p.trim()).filter(Boolean);
+          const headRaw = parts[0] || body;
+          const ratingM = headRaw.match(/\[([^\]]+)\]/);
+          const name = headRaw.replace(/\s*\[[^\]]+\]/, '').trim();
+          const ratingBadge = ratingM ? ratingM[1].trim() : '';
+          const addressHours = parts[1] || '';
+          const orderCommunity = parts.slice(2).join(' · ');
+          result.subStops.push({
+            name,
+            ratingBadge,
+            detail: addressHours,
+            metaLine: orderCommunity,
+            query: `${name} ${addressHours.split(',')[0] || ''} ${cityName || ''}`.trim(),
+          });
+          return;
+        }
+        inStops = false;
+
+        let m;
+        if ((m = line.match(/^(?:Google|Reviews):\s*(.+)$/i))) {
+          const val = m[1].trim();
+          const parts = val.split(/\s*·\s*/);
+          const first = parts[0] || val;
+          const starMatch = first.match(/^(\d\.\d\s*[★*]?)\s*(?:\(([^)]+)\))?/);
+          if (starMatch) {
+            result.google = {
+              ratingText: starMatch[1].replace('*', '★').trim(),
+              countText: starMatch[2] ? starMatch[2].trim() : '',
+              extra: parts.slice(1).join(' · ').trim(),
+            };
+          } else {
+            result.google = { ratingText: first, countText: '', extra: parts.slice(1).join(' · ').trim() };
+          }
+        } else if ((m = line.match(/^Hours:\s*(.+)$/i))) {
+          const val = m[1].trim();
+          const isAlert = /closed|sharp|cutoff|skips/i.test(val) || stop.tier === 'Cutoff';
+          result.facts.push({ label: isAlert ? 'Hours & Cutoff' : 'Hours', value: val, tone: isAlert ? 'alert' : '' });
+        } else if ((m = line.match(/^Cutoff:\s*(.+)$/i))) {
+          result.facts.push({ label: 'Hard Cutoff', value: m[1].trim(), tone: 'alert' });
+        } else if ((m = line.match(/^Address:\s*(.+)$/i))) {
+          result.facts.push({ label: 'Address', value: m[1].trim(), tone: '' });
+        } else if ((m = line.match(/^(?:Cost|Tax):\s*(.+)$/i))) {
+          const val = m[1].trim();
+          result.facts.push({
+            label: /^Tax:/i.test(line) ? 'NYC Tax Rule' : 'Cost / Fee',
+            value: val,
+            tone: /\bFREE\b|0%\s*tax/i.test(val) ? 'good' : '',
+          });
+        } else if ((m = line.match(/^Heads up:\s*(.+)$/i))) {
+          result.facts.push({ label: 'Heads Up', value: m[1].trim(), tone: 'alert' });
+        } else if ((m = line.match(/^(What to order|What to look for|Must see):\s*(.+)$/i))) {
+          result.orderTitle = m[1].trim();
+          result.orderText = m[2].trim();
+        } else if ((m = line.match(/^Community:\s*(.+)$/i))) {
+          result.communityText = m[1].trim();
+        } else if ((m = line.match(/^Getting here:\s*(.+)$/i))) {
+          result.gettingHere = m[1].trim();
+        } else if ((m = line.match(/^Logistics:\s*(.+)$/i))) {
+          extraNotes.push(m[1].trim());
+        } else {
+          extraNotes.push(line);
+        }
+      });
+
+      result.logistics = extraNotes.join(' ');
+      return result;
+    }
+
+    // Legacy free-text fallback
+    const { subStops, remainder } = extractSubStops(raw, cityName);
+    result.subStops = subStops;
+    result.facts = extractCriticalFacts(stop, subStops.length > 0);
+    result.logistics = remainder;
+    return result;
+  }
+
   function makeDemoPayload() {
     const city = 'Tokyo (Sample)';
     const mkStop = (row, done, time, name, tip, tier, tag, notes, lat, lng, transit) => ({
@@ -1439,14 +1564,27 @@
 
       if (isExpanded) {
         const expanded = el('div', 'stop-expanded');
+        const details = parseStructuredPlaceDetails(stop, city.name);
+        const prevStop = dayIdx > 0 ? dayStops[dayIdx - 1] : null;
+        const nextStop = dayIdx >= 0 && dayIdx < dayStops.length - 1 ? dayStops[dayIdx + 1] : null;
 
-        const { subStops, remainder } = extractSubStops(stop.fullNotes, city.name);
+        // 1. Google Reviews & Verified Check Banner
+        if (details.google) {
+          const rev = el('div', 'review-banner');
+          rev.appendChild(el('span', 'review-stars', `Google ${details.google.ratingText}`));
+          if (details.google.countText) {
+            rev.appendChild(el('span', 'review-count', `(${details.google.countText})`));
+          }
+          if (details.google.extra) {
+            rev.appendChild(el('span', 'review-extra', details.google.extra));
+          }
+          expanded.appendChild(rev);
+        }
 
-        // 1. Critical Facts Grid (Cluster-aware: Hours/Cutoff, Cost/Fee, Hygiene/Rating, Location/Contact)
-        const facts = extractCriticalFacts(stop, subStops.length > 0);
-        if (facts.length) {
+        // 2. Critical Facts Grid (Hours/Cutoff, Cost/Tax, Address)
+        if (details.facts.length) {
           const grid = el('div', 'critical-facts');
-          facts.forEach((f) => {
+          details.facts.forEach((f) => {
             const box = el(
               'div',
               'fact-box' + (f.tone === 'alert' ? ' alert-fact' : f.tone === 'good' ? ' good-fact' : '')
@@ -1458,16 +1596,85 @@
           expanded.appendChild(grid);
         }
 
-        // 2. Individual Sub-Stops (for multi-stop walking clusters) + Readable Notes
-        if (subStops.length) {
+        // 3. How to Get Here & To Next Stop (with 1-tap live transit/walking directions)
+        const arriveText = details.gettingHere || (prevStop && prevStop.transitNext ? prevStop.transitNext : '');
+        const nextText = stop.transitNext || '';
+        if (arriveText || nextText) {
+          const transitBox = el('div', 'detail-block transit-block');
+          if (arriveText) {
+            const step = el('div', 'transit-step');
+            const stxt = el('div', 'transit-step-text');
+            stxt.appendChild(
+              el('div', 'transit-step-label', prevStop ? `Getting here from ${prevStop.name.split(':')[0]}` : 'Getting here')
+            );
+            stxt.appendChild(el('div', 'transit-step-value', arriveText));
+            step.appendChild(stxt);
+
+            const dirHref = buildGoogleDirectionsUrl(prevStop, stop, city.name, arriveText);
+            if (dirHref) {
+              const dLink = el('a', 'dir-link', 'Route');
+              dLink.href = dirHref;
+              dLink.target = '_blank';
+              dLink.rel = 'noopener noreferrer';
+              step.appendChild(dLink);
+            }
+            transitBox.appendChild(step);
+          }
+
+          if (nextText) {
+            const step = el('div', 'transit-step');
+            const stxt = el('div', 'transit-step-text');
+            stxt.appendChild(
+              el('div', 'transit-step-label', nextStop ? `To next: ${nextStop.name.split(':')[0]}` : 'To next stop')
+            );
+            stxt.appendChild(el('div', 'transit-step-value', nextText));
+            step.appendChild(stxt);
+
+            const dirHref = buildGoogleDirectionsUrl(stop, nextStop, city.name, nextText);
+            if (dirHref) {
+              const dLink = el('a', 'dir-link', 'Route');
+              dLink.href = dirHref;
+              dLink.target = '_blank';
+              dLink.rel = 'noopener noreferrer';
+              step.appendChild(dLink);
+            }
+            transitBox.appendChild(step);
+          }
+          expanded.appendChild(transitBox);
+        }
+
+        // 4. What to Order / Look For
+        if (details.orderText) {
+          const orderBox = el('div', 'detail-block order-block');
+          orderBox.appendChild(el('div', 'detail-heading', details.orderTitle));
+          orderBox.appendChild(el('p', 'detail-copy', details.orderText));
+          expanded.appendChild(orderBox);
+        }
+
+        // 5. Community Feedback
+        if (details.communityText) {
+          const commBox = el('div', 'detail-block community-block');
+          commBox.appendChild(el('div', 'detail-heading', 'Community Feedback'));
+          commBox.appendChild(el('p', 'detail-copy', details.communityText));
+          expanded.appendChild(commBox);
+        }
+
+        // 6. Individual Sub-Stops (with inline Google rating/count + direct Maps link)
+        if (details.subStops.length) {
           const subSec = el('div', 'substop-section');
-          subSec.appendChild(el('div', 'substop-heading', `Stops in this walk (${subStops.length})`));
+          subSec.appendChild(el('div', 'substop-heading', `Stops in this walk (${details.subStops.length})`));
           const subUl = el('ul', 'substop-list');
-          subStops.forEach((sub) => {
+          details.subStops.forEach((sub) => {
             const subLi = el('li', 'substop-row');
             const txt = el('div', 'substop-text');
-            txt.appendChild(el('div', 'substop-name', sub.name));
+            const head = el('div', 'substop-head');
+            head.appendChild(el('span', 'substop-name', sub.name));
+            if (sub.ratingBadge) {
+              head.appendChild(el('span', 'substop-rating', sub.ratingBadge));
+            }
+            txt.appendChild(head);
             if (sub.detail) txt.appendChild(el('div', 'substop-detail', sub.detail));
+            if (sub.metaLine) txt.appendChild(el('div', 'substop-meta-line', sub.metaLine));
             subLi.appendChild(txt);
 
             const mLink = el('a', 'substop-map-link', 'Maps');
@@ -1481,15 +1688,11 @@
           expanded.appendChild(subSec);
         }
 
-        if (remainder) {
-          expanded.appendChild(el('p', 'stop-notes', remainder));
+        if (details.logistics) {
+          expanded.appendChild(el('p', 'stop-notes', details.logistics));
         }
 
-        if (stop.transitNext) {
-          expanded.appendChild(el('div', 'stop-next-line', `Next: ${stop.transitNext}`));
-        }
-
-        // 3. Clean 2-group footer: primary map nav on left, muted reorder/edit on right
+        // 7. Clean 2-group footer: primary map nav on left, muted reorder/edit on right
         const actions = el('div', 'stop-actions');
         const navGroup = el('div', 'stop-nav-group');
 
