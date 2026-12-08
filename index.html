@@ -274,6 +274,36 @@
     </div>
   </div>
 
+  <!-- Smart Add Place Sheet -->
+  <div class="modal-backdrop hidden" id="place-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="place-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-handle"></div>
+      <div class="modal-header">
+        <h2 id="place-modal-title">Add a place</h2>
+        <button type="button" class="icon-btn" id="close-place-modal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <form class="place-search-row" id="place-search-form">
+          <input type="search" id="place-query" autocomplete="off" enterkeyhint="search" placeholder="e.g. Patagonia SoHo store" aria-label="Place name">
+          <button type="submit" class="primary-btn" id="place-search-btn">Find</button>
+        </form>
+        <p class="place-source-note" id="place-source-note"></p>
+        <ul class="place-results" id="place-results"></ul>
+        <div class="place-plan hidden" id="place-plan">
+          <div class="place-preview" id="place-preview"></div>
+          <div class="place-slot-head">Where it fits best</div>
+          <div class="place-options" id="place-options" role="radiogroup" aria-label="Suggested slot"></div>
+          <ul class="place-reasons" id="place-reasons"></ul>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="ghost-btn" id="place-manual-btn">Add manually</button>
+          <div class="modal-spacer"></div>
+          <button type="button" class="primary-btn" id="place-add-btn" disabled>Add to plan</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Connect & Share Modal -->
   <div class="modal-backdrop hidden" id="connect-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="connect-modal-title">
     <div class="modal-sheet">
@@ -312,6 +342,17 @@
           </div>
           <div class="share-preview hidden" id="magic-preview"></div>
         </div>
+
+        <details class="advanced-section" id="places-key-details">
+          <summary>Place search: Google ratings, reviews and photos (optional)</summary>
+          <div class="advanced-inner">
+            <p class="field-help">Without a key, Add a place uses OpenStreetMap (location and hours only). With your own Google Maps Platform key, it also pulls Google rating, review count, a review snippet and photos. Restrict the key to this site and to the Maps JavaScript API and Places API (New). It is saved only in this browser.</p>
+            <label class="field">
+              <span>Google Maps API key</span>
+              <input type="password" id="conn-places-key" autocomplete="off" placeholder="AIza...">
+            </label>
+          </div>
+        </details>
 
         <details class="advanced-section" id="apps-script-details">
           <summary>Advanced: Two-Way Google Sheet Sync (Apps Script)</summary>
@@ -375,6 +416,8 @@
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="./place-planner.js"></script>
+  <script src="./place-lookup.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

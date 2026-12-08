@@ -1047,6 +1047,27 @@
     }
   }
 
+  // Places added on the phone live only in this browser's copy. When a newer
+  // bundle is published, keep them unless the Sheet now has a stop with that name.
+  function carryOverLocalAdds(oldPayload, newPayload) {
+    if (!oldPayload || !Array.isArray(oldPayload.cities)) return;
+    oldPayload.cities.forEach((oldCity) => {
+      const newCity = newPayload.cities.find((c) => c.name === oldCity.name);
+      if (!newCity) return;
+      (oldCity.days || []).forEach((oldDay) => {
+        const added = (oldDay.stops || []).filter((s) => s.localAdded);
+        if (!added.length) return;
+        const newDay = (newCity.days || []).find((d) => d.label === oldDay.label);
+        if (!newDay) return;
+        const names = new Set((newDay.stops || []).map((s) => String(s.name || '').toLowerCase()));
+        added.forEach((s) => {
+          if (!names.has(String(s.name || '').toLowerCase())) newDay.stops.push(s);
+        });
+        newDay.stops = sortStopsChronologically(newDay.stops);
+      });
+    });
+  }
+
   function saveBundleLocal(baseUpdatedAt, payload) {
     try {
       localStorage.setItem(
@@ -1389,6 +1410,7 @@
         activePayload = localSaved.payload;
       } else {
         applyDoneMapToPayload(decrypted, loadBundleDoneMap());
+        carryOverLocalAdds(localSaved && localSaved.payload, decrypted);
         normalizePayloadSchedule(decrypted, false);
         saveBundleLocal(serverUpdated, decrypted);
         if (localSaved && !quiet) {
@@ -1507,6 +1529,36 @@
         transitNext: body.transitNext || '',
       });
       day.stops = sortStopsChronologically(day.stops);
+    } else if (body.action === 'smartAdd') {
+      const day = city.days.find((d) => d.label === body.day);
+      if (!day) throw new Error('Day not found');
+      const st = body.stop || {};
+      const lat = Number.isFinite(Number(st.lat)) && st.lat !== null ? Number(st.lat) : null;
+      const lng = Number.isFinite(Number(st.lng)) && st.lng !== null ? Number(st.lng) : null;
+      (body.shifts || []).forEach((sh) => {
+        const target = day.stops.find((s) => s.row === sh.row);
+        if (target) target.time = sh.to;
+      });
+      const newStop = {
+        row: Date.now(),
+        done: false,
+        time: st.time || 'Flex',
+        name: st.name,
+        mapsUrl: safeHttpsUrl(st.mapsUrl) || buildGoogleMapsUrl(st.name, city.name),
+        appleMapsUrl: buildAppleMapsUrl(st.name, city.name, lat, lng),
+        quickTip: st.quickTip || '',
+        tier: st.tier || '#3 Flex',
+        tag: st.tag || 'Shops',
+        fullNotes: st.fullNotes || '',
+        lat,
+        lng,
+        transitNext: st.transitNext || '',
+        localAdded: true,
+      };
+      const idx = Math.max(0, Math.min(day.stops.length, Number(body.insertIndex) || 0));
+      // The stop before the new one now leads here, so its "next" leg changes
+      if (idx > 0 && body.prevTransit) day.stops[idx - 1].transitNext = body.prevTransit;
+      day.stops.splice(idx, 0, newStop);
     } else if (body.action === 'move') {
       for (const day of city.days) {
         const idx = day.stops.findIndex((s) => s.row === body.row);
@@ -2510,6 +2562,241 @@
     }
   }
 
+  /* Smart Add Place */
+  const place = { results: [], details: null, plan: null, choice: 0, busy: false };
+
+  function cityCentroid(city) {
+    const pts = (city.days || []).flatMap((d) => d.stops || []).filter((s) => typeof s.lat === 'number' && typeof s.lng === 'number');
+    if (!pts.length) return null;
+    return {
+      lat: pts.reduce((a, s) => a + s.lat, 0) / pts.length,
+      lng: pts.reduce((a, s) => a + s.lng, 0) / pts.length,
+    };
+  }
+
+  function setPlaceNote(text) {
+    document.getElementById('place-source-note').textContent = text || '';
+  }
+
+  function resetPlacePlan() {
+    place.details = null;
+    place.plan = null;
+    place.choice = 0;
+    document.getElementById('place-plan').classList.add('hidden');
+    document.getElementById('place-add-btn').disabled = true;
+  }
+
+  function openPlaceModal() {
+    const city = currentCity();
+    if (!city) {
+      showToast('Load or select a city first');
+      return;
+    }
+    place.results = [];
+    resetPlacePlan();
+    clearNode(document.getElementById('place-results'));
+    document.getElementById('place-query').value = '';
+    setPlaceNote(
+      window.PlaceLookup && PlaceLookup.getKey()
+        ? `Searching Google near ${city.name}`
+        : `Searching OpenStreetMap near ${city.name}. Add a Google key in settings for ratings and photos.`
+    );
+    document.getElementById('place-modal-backdrop').classList.remove('hidden');
+    setTimeout(() => document.getElementById('place-query').focus(), 60);
+  }
+
+  function closePlaceModal() {
+    document.getElementById('place-modal-backdrop').classList.add('hidden');
+  }
+
+  async function runPlaceSearch() {
+    const city = currentCity();
+    const q = document.getElementById('place-query').value.trim();
+    if (!city || !q || place.busy) return;
+    place.busy = true;
+    resetPlacePlan();
+    const list = document.getElementById('place-results');
+    clearNode(list);
+    list.appendChild(el('li', 'place-loading', 'Searching...'));
+    try {
+      const bias = cityCentroid(city);
+      const res = await PlaceLookup.search(/\b(in|near)\b/i.test(q) ? q : `${q} ${city.name}`, bias);
+      place.results = res.results.filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lng));
+      setPlaceNote(res.warning || `Results from ${res.source}`);
+      clearNode(list);
+      if (!place.results.length) {
+        list.appendChild(el('li', 'place-loading', 'No match. Try adding the street or neighbourhood.'));
+        return;
+      }
+      place.results.forEach((r, i) => {
+        const li = el('li');
+        const btn = el('button', 'place-result');
+        btn.type = 'button';
+        btn.appendChild(el('span', 'place-result-name', r.name));
+        btn.appendChild(el('span', 'place-result-meta', [r.typeLabel, r.address].filter(Boolean).join(' · ')));
+        btn.addEventListener('click', () => pickPlaceResult(i));
+        li.appendChild(btn);
+        list.appendChild(li);
+      });
+      if (place.results.length === 1) pickPlaceResult(0);
+    } catch (err) {
+      clearNode(list);
+      list.appendChild(el('li', 'place-loading', `Search failed: ${err.message || err}`));
+    } finally {
+      place.busy = false;
+    }
+  }
+
+  async function pickPlaceResult(i) {
+    const city = currentCity();
+    const r = place.results[i];
+    if (!city || !r) return;
+    document.querySelectorAll('.place-result').forEach((b, j) => b.classList.toggle('selected', j === i));
+    setPlaceNote(`Planning ${r.name}...`);
+    try {
+      const details = await PlaceLookup.details(r);
+      const profile = PlacePlanner.profileForTypes(details.types);
+      const plan = PlacePlanner.planPlacement(
+        city.days || [],
+        { lat: details.lat, lng: details.lng, hours: details.hours, profile },
+        new Date()
+      );
+      place.details = details;
+      place.plan = plan;
+      place.choice = 0;
+      setPlaceNote(`Details from ${details.source}`);
+      renderPlacePlan();
+    } catch (err) {
+      setPlaceNote(`Could not load details: ${err.message || err}`);
+    }
+  }
+
+  function renderPlacePlan() {
+    const city = currentCity();
+    const d = place.details;
+    const opts = (place.plan && place.plan.options) || [];
+    const wrap = document.getElementById('place-plan');
+    const preview = document.getElementById('place-preview');
+    const optionsEl = document.getElementById('place-options');
+    const reasons = document.getElementById('place-reasons');
+    clearNode(preview);
+    clearNode(optionsEl);
+    clearNode(reasons);
+    wrap.classList.remove('hidden');
+
+    const head = el('div', 'place-preview-head');
+    const photo = d.photos && d.photos[0];
+    if (photo) {
+      const img = el('img', 'place-preview-img');
+      img.src = photo.url;
+      img.alt = '';
+      img.referrerPolicy = 'no-referrer';
+      head.appendChild(img);
+    }
+    const txt = el('div', 'place-preview-text');
+    txt.appendChild(el('strong', '', d.name));
+    const meta = [];
+    if (typeof d.rating === 'number') meta.push(`${d.rating.toFixed(1)}★${d.ratingCount ? ` (${d.ratingCount.toLocaleString('en-US')})` : ''}`);
+    if (d.typeLabel) meta.push(d.typeLabel);
+    if (meta.length) txt.appendChild(el('span', 'place-preview-meta', meta.join(' · ')));
+    if (d.address) txt.appendChild(el('span', 'place-preview-meta', d.address));
+    head.appendChild(txt);
+    preview.appendChild(head);
+
+    if (!opts.length) {
+      const skipped = (place.plan.skippedDays || []).map((s) => `${splitDayLabel(s.label).shortLabel}: ${s.reason}`);
+      reasons.appendChild(el('li', '', 'No open slot found on the remaining days.'));
+      skipped.forEach((t) => reasons.appendChild(el('li', '', t)));
+      document.getElementById('place-add-btn').disabled = true;
+      return;
+    }
+
+    opts.slice(0, 3).forEach((o, i) => {
+      const b = el('button', `place-option${i === place.choice ? ' selected' : ''}`);
+      b.type = 'button';
+      b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', i === place.choice ? 'true' : 'false');
+      b.appendChild(el('span', 'place-option-day', i === 0 ? `Best · ${splitDayLabel(o.dayLabel).shortLabel.split(' ').slice(0, 2).join(' ')}` : splitDayLabel(o.dayLabel).shortLabel));
+      b.appendChild(el('span', 'place-option-time', o.time));
+      b.addEventListener('click', () => {
+        place.choice = i;
+        renderPlacePlan();
+      });
+      optionsEl.appendChild(b);
+    });
+    const chosen = opts[place.choice];
+    chosen.reasons.forEach((t) => reasons.appendChild(el('li', '', t)));
+    if (city && !(state.config.apiUrl || state.bundleKey)) {
+      reasons.appendChild(el('li', 'muted', 'Demo mode: saved in this browser only.'));
+    }
+    document.getElementById('place-add-btn').disabled = false;
+  }
+
+  async function addPlannedPlace() {
+    const city = currentCity();
+    const opts = (place.plan && place.plan.options) || [];
+    const o = opts[place.choice];
+    if (!city || !o || !place.details) return;
+    const stop = PlacePlanner.buildStop(place.details, o, city.name);
+    const prevTransit = o.prevStop && o.travelIn && o.travelIn.label ? `${o.travelIn.label} to ${place.details.name}` : '';
+    const addBtn = document.getElementById('place-add-btn');
+    addBtn.disabled = true;
+    try {
+      if (state.config.apiUrl) {
+        // Apps Script backend knows add/edit only: add the stop, then move later stops
+        await postMutation(Object.assign({ action: 'add', city: city.name, day: o.dayLabel }, stop));
+        for (const sh of o.shifts) {
+          const freshDay = ((currentCity() || city).days || []).find((d) => d.label === o.dayLabel);
+          const s = freshDay && (freshDay.stops || []).find((x) => x.row === sh.row);
+          if (!s) continue;
+          await postMutation({
+            action: 'edit', city: city.name, day: o.dayLabel, row: s.row, time: sh.to, name: s.name,
+            quickTip: s.quickTip, tier: s.tier, tag: s.tag, fullNotes: s.fullNotes, transitNext: s.transitNext,
+            lat: s.lat, lng: s.lng, mapsUrl: s.mapsUrl,
+          });
+        }
+      } else {
+        await postMutation({
+          action: 'smartAdd', city: city.name, day: o.dayLabel, insertIndex: o.insertIndex,
+          stop, shifts: o.shifts, prevTransit,
+        });
+      }
+      state.selectedDayIdx = Math.max(0, (currentCity().days || []).findIndex((d) => d.label === o.dayLabel));
+      render();
+      closePlaceModal();
+      showToast(`Added ${place.details.name} · ${splitDayLabel(o.dayLabel).shortLabel} ${o.time}`);
+    } catch (err) {
+      addBtn.disabled = false;
+      showToast(`Could not add: ${err.message || err}`);
+    }
+  }
+
+  function wirePlaceModal() {
+    document.getElementById('place-search-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      runPlaceSearch();
+    });
+    document.getElementById('close-place-modal').addEventListener('click', closePlaceModal);
+    document.getElementById('place-modal-backdrop').addEventListener('click', (e) => {
+      if (e.target.id === 'place-modal-backdrop') closePlaceModal();
+    });
+    document.getElementById('place-add-btn').addEventListener('click', addPlannedPlace);
+    document.getElementById('place-manual-btn').addEventListener('click', () => {
+      closePlaceModal();
+      const city = currentCity();
+      openStopModal(city, currentDay(city), null);
+      const q = document.getElementById('place-query').value.trim();
+      if (q) document.getElementById('field-name').value = q;
+    });
+    const keyInput = document.getElementById('conn-places-key');
+    if (keyInput) {
+      keyInput.addEventListener('change', () => {
+        PlaceLookup.setKey(keyInput.value.trim());
+        showToast(keyInput.value.trim() ? 'Google place search key saved in this browser' : 'Google key removed');
+      });
+    }
+  }
+
   /* Stop Modal */
   function openStopModal(city, day, stop) {
     if (!city) {
@@ -2612,6 +2899,8 @@
     document.getElementById('conn-bundle-key').value = state.bundleKey || '';
     document.getElementById('conn-api-url').value = state.config.apiUrl || '';
     document.getElementById('conn-access-key').value = state.config.accessKey || '';
+    const placesKeyEl = document.getElementById('conn-places-key');
+    if (placesKeyEl && window.PlaceLookup) placesKeyEl.value = PlaceLookup.getKey();
     const detailsEl = document.getElementById('apps-script-details');
     if (detailsEl) detailsEl.open = Boolean(state.config.apiUrl);
     document.getElementById('reset-demo-btn').classList.toggle('hidden', Boolean(state.config.apiUrl || state.bundleKey));
@@ -2680,9 +2969,9 @@
     });
 
     const triggerAddStop = () => {
-      const city = currentCity();
-      openStopModal(city, currentDay(city), null);
+      openPlaceModal();
     };
+    wirePlaceModal();
     document.getElementById('add-stop-header-btn').addEventListener('click', triggerAddStop);
 
     const sortTimeBtn = document.getElementById('sort-time-btn');
