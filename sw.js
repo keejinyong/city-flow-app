@@ -1,10 +1,11 @@
-const CACHE_NAME = 'city-flow-shell-v14';
+const CACHE_NAME = 'city-flow-shell-v15';
 const SHELL_ASSETS = [
   './',
   './index.html',
   './styles.css',
   './reactive.js',
   './place-planner.js',
+  './alternatives.js',
   './place-lookup.js',
   './app.js',
   './manifest.webmanifest',
