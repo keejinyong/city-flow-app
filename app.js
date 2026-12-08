@@ -1751,6 +1751,18 @@
       sortBtn.classList.toggle('hidden', isDaySortedByTime(day));
     }
 
+    const statsEl = document.getElementById('day-stats');
+    if (statsEl) {
+      clearNode(statsEl);
+      const mustCount = dayStops.filter((s) => s.tier === '#1 Must').length;
+      const cutoffCount = dayStops.filter((s) => s.tier === 'Cutoff').length;
+      const addStat = (cls, label) => statsEl.appendChild(el('span', 'day-stat ' + cls, label));
+      addStat('stat-span', dayTimeSpan(dayStops));
+      addStat('stat-stops', `${dayStops.length} stop${dayStops.length === 1 ? '' : 's'}`);
+      if (mustCount) addStat('stat-must', `${mustCount} must`);
+      if (cutoffCount) addStat('stat-cutoff', `${cutoffCount} cutoff${cutoffCount === 1 ? '' : 's'}`);
+    }
+
     if (!shownStops.length) {
       emptyEl.textContent = dayStops.length
         ? 'No stops match this filter. Tap "All" to view the full day.'
@@ -1844,8 +1856,25 @@
       chevron.setAttribute('aria-hidden', 'true');
       rightControls.appendChild(chevron);
 
-      top.appendChild(pinBtn);
+      const rail = el('div', 'stop-rail');
+      rail.appendChild(pinBtn);
+
       top.appendChild(main);
+      if (!isExpanded) {
+        const thumbPhoto = (parseStructuredPlaceDetails(stop, city.name).photos || [])[0];
+        if (thumbPhoto && thumbPhoto.url) {
+          const thumb = el('div', 'stop-thumb');
+          const img = document.createElement('img');
+          img.src = thumbPhoto.url;
+          img.alt = '';
+          img.loading = 'lazy';
+          img.decoding = 'async';
+          img.referrerPolicy = 'no-referrer';
+          img.addEventListener('error', () => thumb.remove());
+          thumb.appendChild(img);
+          top.appendChild(thumb);
+        }
+      }
       top.appendChild(rightControls);
       card.appendChild(top);
 
@@ -2054,13 +2083,29 @@
         card.appendChild(expanded);
       }
 
+      if (visIdx === 0) li.classList.add('first-stop');
+      if (visIdx === shownStops.length - 1) li.classList.add('last-stop');
+      li.appendChild(rail);
       li.appendChild(card);
 
-      if (visIdx < shownStops.length - 1 && stop.transitNext) {
-        const conn = el('div', 'transit-connector');
-        conn.appendChild(el('span', 'transit-line'));
-        conn.appendChild(el('span', 'transit-pill', stop.transitNext));
-        li.appendChild(conn);
+      if (visIdx < shownStops.length - 1) {
+        const nextShown = shownStops[visIdx + 1];
+        let hop = stop.transitNext || '';
+        if (!hop && nextShown) {
+          hop = parseStructuredPlaceDetails(nextShown, city.name).gettingHere || '';
+        }
+        hop = String(hop).replace(/\s+/g, ' ').trim();
+        if (hop) {
+          const firstSentence = hop.split(/(?<=[.;])\s/)[0].replace(/[.;]$/, '');
+          const short = firstSentence.length > 72 ? firstSentence.slice(0, 70).replace(/\s\S*$/, '') + '...' : firstSentence;
+          const isWalk = /\bwalk/i.test(short) && !/\b(train|subway|line|exp|uber|cab|taxi|bus|ferry|lirr)\b/i.test(short);
+          const conn = el('div', 'transit-connector' + (isWalk ? ' walk' : ' ride'));
+          conn.appendChild(el('span', 'transit-icon', isWalk ? '🚶' : '🚇'));
+          const pill = el('span', 'transit-pill', short);
+          pill.title = hop;
+          conn.appendChild(pill);
+          li.appendChild(conn);
+        }
       }
 
       listEl.appendChild(li);
@@ -2167,9 +2212,10 @@
         attribution: '&copy; Esri',
       });
     }
-    return window.L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-      attribution: '&copy; OpenStreetMap contributors',
+    return window.L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+      maxZoom: 20,
+      subdomains: 'abcd',
+      attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
     });
   }
 
@@ -2324,9 +2370,9 @@
       const icon = window.L.divIcon({
         className: '',
         html: pinEl,
-        iconSize: [28, 28],
-        iconAnchor: [14, 14],
-        popupAnchor: [0, -14],
+        iconSize: [30, 30],
+        iconAnchor: [15, 15],
+        popupAnchor: [0, -16],
       });
 
       const marker = window.L.marker([stop.lat, stop.lng], {
@@ -2346,10 +2392,18 @@
 
     if (currentBoundsCoords.length >= 2) {
       window.L.polyline(currentBoundsCoords, {
-        color: '#2563EB',
-        weight: 3,
-        opacity: 0.72,
-        dashArray: '6 8',
+        color: '#FFFFFF',
+        weight: 8,
+        opacity: 0.9,
+        lineCap: 'round',
+        lineJoin: 'round',
+      }).addTo(state.polylineLayer);
+      window.L.polyline(currentBoundsCoords, {
+        color: '#4F46E5',
+        weight: 4,
+        opacity: 0.9,
+        lineCap: 'round',
+        lineJoin: 'round',
       }).addTo(state.polylineLayer);
     }
 
