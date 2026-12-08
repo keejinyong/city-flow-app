@@ -15,6 +15,7 @@
     payload: null,
     selectedCityIdx: 0,
     selectedDayIdx: 0,
+    dayPickedByUser: false,
     selectedFilter: 'All',
     selectedStopKey: null,
     expandedNotes: new Set(),
@@ -25,10 +26,305 @@
     lastSyncedAt: null,
     map: null,
     tileLayer: null,
+    tileErrorCount: 0,
+    tileFallbackActive: false,
     markersLayer: null,
     polylineLayer: null,
     markersByKey: new Map(),
   };
+
+  const MONTH_INDEX = {
+    jan: 0, january: 0,
+    feb: 1, february: 1,
+    mar: 2, march: 2,
+    apr: 3, april: 3,
+    may: 4,
+    jun: 5, june: 5,
+    jul: 6, july: 6,
+    aug: 7, august: 7,
+    sep: 8, sept: 8, september: 8,
+    oct: 9, october: 9,
+    nov: 10, november: 10,
+    dec: 11, december: 11,
+  };
+
+  function parseStartMinutes(rawTime) {
+    const s = String(rawTime || '').trim();
+    if (!s) return Number.POSITIVE_INFINITY;
+    // Match 24h or 12h start time such as "08:35-09:15", "9:00 SHARP", "2:15 PM"
+    const m = s.match(/(\d{1,2}):(\d{2})\s*(am|pm)?/i);
+    if (m) {
+      let h = Number(m[1]);
+      const min = Number(m[2]);
+      const meridiem = (m[3] || '').toLowerCase();
+      if (meridiem === 'pm' && h < 12) h += 12;
+      if (meridiem === 'am' && h === 12) h = 0;
+      if (h >= 0 && h <= 29 && min >= 0 && min <= 59) {
+        return h * 60 + min;
+      }
+    }
+    const lower = s.toLowerCase();
+    if (lower.includes('morning')) return 9 * 60;
+    if (lower.includes('lunch') || lower.includes('midday')) return 12 * 60 + 30;
+    if (lower.includes('afternoon')) return 14 * 60 + 30;
+    if (lower.includes('evening') || lower.includes('dinner')) return 19 * 60;
+    if (lower.includes('night')) return 21 * 60 + 30;
+    return Number.POSITIVE_INFINITY;
+  }
+
+  function parseDayDate(label) {
+    const s = String(label || '');
+    // Match "Mon 7 Dec", "8 Dec", "Dec 8", "14 Jan"
+    let m = s.match(/\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\b/i);
+    if (m) {
+      const month = MONTH_INDEX[m[2].toLowerCase()];
+      const day = Number(m[1]);
+      if (month !== undefined && day >= 1 && day <= 31) return { month, day };
+    }
+    m = s.match(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+(\d{1,2})\b/i);
+    if (m) {
+      const month = MONTH_INDEX[m[1].toLowerCase()];
+      const day = Number(m[2]);
+      if (month !== undefined && day >= 1 && day <= 31) return { month, day };
+    }
+    return null;
+  }
+
+  function isDayToday(label) {
+    const parsed = parseDayDate(label);
+    if (!parsed) return false;
+    const now = new Date();
+    return now.getMonth() === parsed.month && now.getDate() === parsed.day;
+  }
+
+  function splitDayLabel(label) {
+    const raw = String(label || '').trim();
+    const parenIdx = raw.indexOf('(');
+    if (parenIdx > 0 && raw.endsWith(')')) {
+      return {
+        shortLabel: raw.slice(0, parenIdx).trim(),
+        subtitle: raw.slice(parenIdx + 1, -1).trim(),
+      };
+    }
+    return { shortLabel: raw, subtitle: '' };
+  }
+
+  function sortStopsChronologically(stops) {
+    if (!Array.isArray(stops)) return [];
+    return stops
+      .map((stop, index) => ({ stop, index, mins: parseStartMinutes(stop.time) }))
+      .sort((a, b) => (a.mins !== b.mins ? a.mins - b.mins : a.index - b.index))
+      .map((item) => item.stop);
+  }
+
+  function isDaySortedByTime(day) {
+    if (!day || !Array.isArray(day.stops) || day.stops.length < 2) return true;
+    let prev = -1;
+    for (const s of day.stops) {
+      const cur = parseStartMinutes(s.time);
+      if (cur < prev) return false;
+      prev = cur;
+    }
+    return true;
+  }
+
+  function normalizePayloadSchedule(payload, preserveStopOrder) {
+    if (!payload || !Array.isArray(payload.cities)) return payload;
+    payload.cities.forEach((city) => {
+      if (!Array.isArray(city.days)) return;
+      // Sort days chronologically if dates are parseable (wrap Dec -> Jan cleanly)
+      const dated = city.days.map((d, idx) => ({ d, idx, dt: parseDayDate(d.label) }));
+      const hasDec = dated.some((x) => x.dt && x.dt.month === 11);
+      const hasJan = dated.some((x) => x.dt && x.dt.month <= 2);
+      if (dated.every((x) => x.dt)) {
+        dated.sort((a, b) => {
+          const am = hasDec && hasJan && a.dt.month <= 2 ? a.dt.month + 12 : a.dt.month;
+          const bm = hasDec && hasJan && b.dt.month <= 2 ? b.dt.month + 12 : b.dt.month;
+          if (am !== bm) return am - bm;
+          if (a.dt.day !== b.dt.day) return a.dt.day - b.dt.day;
+          return a.idx - b.idx;
+        });
+        city.days = dated.map((x) => x.d);
+      }
+      if (!preserveStopOrder) {
+        city.days.forEach((day) => {
+          day.stops = sortStopsChronologically(day.stops);
+        });
+      }
+    });
+    return payload;
+  }
+
+  function pickDefaultDayIndex(city) {
+    if (!city || !Array.isArray(city.days) || !city.days.length) return 0;
+    const todayIdx = city.days.findIndex((d) => isDayToday(d.label));
+    return todayIdx >= 0 ? todayIdx : 0;
+  }
+
+  function cleanQuickTip(raw) {
+    return String(raw || '')
+      .replace(/^[\s★◆◇⏱•×]+/, '')
+      .trim();
+  }
+
+  function extractCriticalFacts(stop, hasSubStops) {
+    const notes = String(stop.fullNotes || '').trim();
+    const tip = String(stop.quickTip || '').trim();
+    const combined = `${tip}. ${notes}`;
+    const facts = [];
+
+    if (hasSubStops) {
+      // Cluster-level critical info only: hard cluster cutoff, tax rules, or explicit closed-venue heads-up
+      const cutoffM = notes.match(/\b(before\s+\d{1,2}:\d{2}[^.;)]*|closes\s+\d{1,2}:\d{2}\s*sharp)/i);
+      if (cutoffM) {
+        facts.push({ label: 'Hard Cutoff', value: cutoffM[1].trim(), tone: 'alert' });
+      }
+      const taxM = notes.match(/NYC\s+tax\s+rule:\s*([^\n]+?)(?:\.(?:\s|$)|$)/i);
+      if (taxM) {
+        facts.push({ label: 'NYC Tax Rule', value: taxM[1].trim(), tone: 'good' });
+      }
+      const noteClosedM = notes.match(/note\s+([^.)]+closed[^.)]*)/i);
+      if (noteClosedM) {
+        facts.push({ label: 'Heads Up', value: noteClosedM[1].trim(), tone: 'alert' });
+      }
+      return facts.slice(0, 3);
+    }
+
+    // Single-venue critical facts: Hours/Cutoff, Cost/Fee, Hygiene/Rating, Location/Contact
+    const cutoffMatches = [];
+    const closedM = notes.match(/\b(CLOSED\s+[A-Za-z0-9,\s/-]+!?|skips\s+[^.;)]+|closes\s+\d{1,2}:\d{2}[^.;)]*|leave\s+\d{1,2}:\d{2}[^.;)]*|Board\s+[^.;)]+by\s+\d{1,2}:\d{2}[^.;)]*|departs\s+\d{1,2}:\d{2}[^.;)]*)/i);
+    if (closedM) cutoffMatches.push(closedM[1].trim());
+    const hoursM = notes.match(/\b((?:Open\s+)?(?:Daily|Mon-Fri|Mon-Sat|Tue-Sat|Tue-Sun|Sun-Wed|Tue|Wed|Mon)?\s*\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}(?:\s*EST)?|opens\s+\d{1,2}:\d{2}|till\s+\d{1,2}:\d{2}(?:\s*EST)?)/i);
+    if (hoursM && !cutoffMatches.some((x) => x.toLowerCase().includes(hoursM[1].trim().toLowerCase()))) {
+      cutoffMatches.push(hoursM[1].trim());
+    }
+    if (cutoffMatches.length) {
+      const val = cutoffMatches.join(' · ');
+      const isAlert = /closed|skips|sharp|cutoff|leave\s+\d|departs\s+\d|closes\s+\d/i.test(val) || stop.tier === 'Cutoff';
+      facts.push({ label: isAlert ? 'Hours & Cutoff' : 'Hours', value: val, tone: isAlert ? 'alert' : '' });
+    }
+
+    const priceParts = [];
+    const moneyMatches = combined.match(/(?:~?US\$\d[\d.,-]*(?:\s*\(S\$[\d.,-]+\))?|\bFREE\b|0%\s*tax[^.;)]*|US\$\d+\s*(?:\/\s*S\$[\d.]+)?\s*lost-ticket[^.;)]*)/gi);
+    if (moneyMatches) {
+      const seen = new Set();
+      moneyMatches.forEach((m) => {
+        const clean = m.trim();
+        const key = clean.toLowerCase();
+        if (!seen.has(key) && priceParts.length < 2) {
+          seen.add(key);
+          priceParts.push(clean);
+        }
+      });
+    }
+    if (priceParts.length) {
+      facts.push({ label: 'Cost / Fee', value: priceParts.join(' · '), tone: /^FREE$/i.test(priceParts[0]) ? 'good' : '' });
+    }
+
+    const gradeParts = [];
+    const gradeM = combined.match(/\b(DOHMH\s+Grade\s+[A-Z](?:\s+\d+\s*pts)?|Grade\s+[A-Z](?:\s+\d+\s*pts)?)/i);
+    if (gradeM) gradeParts.push(gradeM[1].trim());
+    const starM = combined.match(/\b(\d\.\d\*)/);
+    if (starM) gradeParts.push(`Google ${starM[1]}`);
+    if (gradeParts.length) {
+      facts.push({ label: 'Verified Check', value: gradeParts.join(' · '), tone: 'good' });
+    }
+
+    const addrM = notes.match(/\b(\d{1,4}\s+(?:[EWNS]\.?\s+)?[A-Z][a-zA-Z0-9.'-]+(?:\s+[A-Z][a-zA-Z0-9.'-]+){0,2}\s+(?:St|Ave|Pl|Place|Sq|Rd|Blvd|Way|Ln|Dr|Broadway)\b(?:\s+\d+)?)/);
+    const phoneM = notes.match(/(\+1\s*\d{3}-\d{3}-\d{4})/);
+    if (addrM || phoneM) {
+      const parts = [];
+      if (addrM) parts.push(addrM[1].trim());
+      if (phoneM) parts.push(phoneM[1].trim());
+      facts.push({ label: 'Location / Contact', value: parts.join(' · '), tone: '' });
+    }
+
+    return facts.slice(0, 4);
+  }
+
+  function extractSubStops(fullNotes, cityName) {
+    const notes = String(fullNotes || '').trim();
+    if (!notes) return { subStops: [], remainder: notes };
+
+    // Case A: Chain separated by " -> " where items have parenthetical details: "Perrotin (130 Orchard...) -> Assembly New York (170 Ludlow...)"
+    const colonIdx = notes.indexOf(':');
+    const candidateStr = colonIdx > 0 && notes.slice(colonIdx + 1).includes('->')
+      ? notes.slice(colonIdx + 1).trim()
+      : notes;
+    const prefixNote = colonIdx > 0 && notes.slice(colonIdx + 1).includes('->')
+      ? notes.slice(0, colonIdx).trim()
+      : '';
+
+    const rawSegments = candidateStr.split(/\s*->\s*/);
+    const parsedItems = [];
+
+    // Check for street-grouped lists like "Elizabeth St (3sixteen 190, Le Labo ...)"
+    const streetGroupPattern = /^(Elizabeth St|Mulberry & Mott|Orchard|Ludlow)\s*\((.+)\)$/i;
+    if (rawSegments.length >= 2 && rawSegments.some((seg) => streetGroupPattern.test(seg.replace(/\.$/, '').trim()))) {
+      let trailingNote = '';
+      rawSegments.forEach((seg) => {
+        let s = seg.trim();
+        const extraSplit = s.match(/^([^(]+\([^)]+\))\.?\s*(.+)$/);
+        if (extraSplit) {
+          s = extraSplit[1].trim();
+          trailingNote = (trailingNote ? trailingNote + ' ' : '') + extraSplit[2].trim();
+        }
+        const grp = s.replace(/\.$/, '').match(/^([^(]+)\((.+)\)$/);
+        if (!grp) return;
+        const street = grp[1].trim();
+        // Split top-level comma-separated entries inside street group
+        const inner = grp[2].trim();
+        const shopMatches = inner.match(/[^,]+(?:\([^)]*\))?[^,]*/g) || [];
+        // Group back fragments that belong to the same shop (e.g. hours/descriptions without a capitalized shop + street number)
+        let current = null;
+        shopMatches.forEach((chunk) => {
+          const piece = chunk.trim();
+          if (!piece) return;
+          if (/^[A-Z0-9][A-Za-z0-9'&.\s-]+\b\d{2,4}\b/.test(piece)) {
+            if (current) parsedItems.push(current);
+            const m = piece.match(/^(.+?)\s+(\d{2,4}\b.*)$/);
+            current = {
+              name: m ? m[1].trim() : piece,
+              detail: `${street}: ${m ? m[2].trim() : piece}`,
+              query: `${m ? m[1].trim() : piece} ${street} ${cityName || ''}`.trim(),
+            };
+          } else if (current) {
+            current.detail += `, ${piece}`;
+          }
+        });
+        if (current) parsedItems.push(current);
+      });
+      if (parsedItems.length >= 2) {
+        return {
+          subStops: parsedItems,
+          remainder: [prefixNote, trailingNote].filter(Boolean).join('. '),
+        };
+      }
+    }
+
+    // Standard "Venue Name (address, hours, notes) -> Venue 2 (...)" chain
+    const chainItems = [];
+    rawSegments.forEach((seg) => {
+      const m = seg.trim().match(/^([A-Z0-9][^(]{1,42}?)\s*\(([^)]+)\)\.?$/);
+      if (m) {
+        const name = m[1].trim();
+        const detail = m[2].trim();
+        // Ignore pure transit hops like "Fulton St"
+        if (detail.length >= 6 && !/^\d+\s*stops?$/i.test(detail)) {
+          chainItems.push({
+            name,
+            detail,
+            query: `${name} ${cityName || ''}`.trim(),
+          });
+        }
+      }
+    });
+    if (chainItems.length >= 2) {
+      return { subStops: chainItems, remainder: prefixNote };
+    }
+
+    return { subStops: [], remainder: notes };
+  }
 
   function makeDemoPayload() {
     const city = 'Tokyo (Sample)';
@@ -587,9 +883,17 @@
     return url.toString();
   }
 
+  function setPayloadWithSchedule(payload, preserveStopOrder) {
+    state.payload = normalizePayloadSchedule(payload, preserveStopOrder);
+    if (!state.dayPickedByUser) {
+      const city = currentCity();
+      state.selectedDayIdx = pickDefaultDayIndex(city);
+    }
+  }
+
   async function fetchLivePayload(quiet) {
     if (!state.config.apiUrl) {
-      state.payload = loadDemoPayload();
+      setPayloadWithSchedule(loadDemoPayload(), false);
       setSyncIndicator('demo', 'Demo');
       render();
       return;
@@ -607,16 +911,16 @@
       if (!data || !data.ok || !Array.isArray(data.cities)) {
         throw new Error((data && data.error) || 'Invalid response from Sheet');
       }
-      state.payload = data;
+      setPayloadWithSchedule(data, false);
       state.lastSyncedAt = new Date();
-      saveLiveCache(data);
+      saveLiveCache(state.payload);
       setSyncIndicator('ok', 'Synced');
       if (!quiet) showToast('Synced from Google Sheet');
       render();
     } catch (err) {
       const cached = loadLiveCache();
       if (cached && cached.payload && !state.payload) {
-        state.payload = cached.payload;
+        setPayloadWithSchedule(cached.payload, false);
         setSyncIndicator('err', 'Offline (cached)');
         showToast('Offline: showing cached itinerary');
       } else if (state.payload) {
@@ -632,7 +936,7 @@
 
   async function fetchEncryptedBundle(quiet) {
     if (!state.bundleKey) {
-      state.payload = loadDemoPayload();
+      setPayloadWithSchedule(loadDemoPayload(), false);
       setSyncIndicator('demo', 'Demo');
       render();
       return;
@@ -658,12 +962,13 @@
         activePayload = localSaved.payload;
       } else {
         applyDoneMapToPayload(decrypted, loadBundleDoneMap());
+        normalizePayloadSchedule(decrypted, false);
         saveBundleLocal(serverUpdated, decrypted);
         if (localSaved && !quiet) {
           showToast('Updated trip loaded');
         }
       }
-      state.payload = activePayload;
+      setPayloadWithSchedule(activePayload, false);
       state.lastSyncedAt = new Date();
       setSyncIndicator('ok', 'Unlocked');
       if (!quiet && !(localSaved && localSaved.baseUpdatedAt !== serverUpdated)) {
@@ -681,7 +986,7 @@
         return;
       }
       if (localSaved && localSaved.payload) {
-        state.payload = localSaved.payload;
+        setPayloadWithSchedule(localSaved.payload, false);
         setSyncIndicator('err', 'Offline');
         if (!quiet) showToast('Offline: showing saved private itinerary');
         render();
@@ -704,6 +1009,13 @@
           target.done = Boolean(body.done);
           break;
         }
+      }
+    } else if (body.action === 'sort') {
+      const targetDay = city.days.find((d) => d.label === body.day);
+      if (targetDay) {
+        targetDay.stops = sortStopsChronologically(targetDay.stops);
+      } else {
+        normalizePayloadSchedule(payload, false);
       }
     } else if (body.action === 'edit') {
       const targetDay = city.days.find((d) => d.label === body.day);
@@ -736,9 +1048,12 @@
         sourceDay.stops = sourceDay.stops.filter((s) => s.row !== foundStop.row);
         if (targetDay) {
           targetDay.stops.push(foundStop);
+          targetDay.stops = sortStopsChronologically(targetDay.stops);
         } else {
           city.days.push({ label: body.day, stops: [foundStop] });
         }
+      } else if (sourceDay) {
+        sourceDay.stops = sortStopsChronologically(sourceDay.stops);
       }
     } else if (body.action === 'add') {
       let day = city.days.find((d) => d.label === body.day);
@@ -764,6 +1079,7 @@
         lng: Number.isFinite(lng) ? lng : null,
         transitNext: body.transitNext || '',
       });
+      day.stops = sortStopsChronologically(day.stops);
     } else if (body.action === 'move') {
       for (const day of city.days) {
         const idx = day.stops.findIndex((s) => s.row === body.row);
@@ -887,42 +1203,68 @@
   }
 
   function renderTopBar(cities, city) {
+    const brandTitle = document.getElementById('brand-title');
+    if (brandTitle) {
+      brandTitle.textContent = cities.length === 1 && city ? city.name : 'City Flow';
+    }
+
     const cityPills = document.getElementById('city-pills');
     clearNode(cityPills);
-    cities.forEach((c, idx) => {
-      const btn = el('button', 'city-pill' + (idx === state.selectedCityIdx ? ' active' : ''), c.name);
-      btn.type = 'button';
-      btn.setAttribute('role', 'tab');
-      btn.setAttribute('aria-selected', String(idx === state.selectedCityIdx));
-      btn.addEventListener('click', () => {
-        state.selectedCityIdx = idx;
-        state.selectedDayIdx = 0;
-        state.selectedFilter = 'All';
-        state.selectedStopKey = null;
-        render();
+    if (cities.length > 1) {
+      cityPills.classList.remove('hidden');
+      cities.forEach((c, idx) => {
+        const btn = el('button', 'city-pill' + (idx === state.selectedCityIdx ? ' active' : ''), c.name);
+        btn.type = 'button';
+        btn.setAttribute('role', 'tab');
+        btn.setAttribute('aria-selected', String(idx === state.selectedCityIdx));
+        btn.addEventListener('click', () => {
+          state.selectedCityIdx = idx;
+          state.dayPickedByUser = false;
+          state.selectedDayIdx = pickDefaultDayIndex(c);
+          state.selectedFilter = 'All';
+          state.selectedStopKey = null;
+          render();
+        });
+        cityPills.appendChild(btn);
       });
-      cityPills.appendChild(btn);
-    });
+    } else {
+      cityPills.classList.add('hidden');
+    }
 
+    const alertDetails = document.getElementById('city-alert-details');
+    const alertPreview = document.getElementById('city-alert-preview');
     const alertEl = document.getElementById('city-alert');
     if (city && city.alert) {
       alertEl.textContent = city.alert;
-      alertEl.classList.remove('hidden');
+      if (alertPreview) {
+        alertPreview.textContent = city.alert.split('.')[0];
+      }
+      if (alertDetails) alertDetails.classList.remove('hidden');
     } else {
       alertEl.textContent = '';
-      alertEl.classList.add('hidden');
+      if (alertPreview) alertPreview.textContent = '';
+      if (alertDetails) alertDetails.classList.add('hidden');
     }
 
     const dayPills = document.getElementById('day-pills');
     clearNode(dayPills);
     const days = (city && city.days) || [];
     days.forEach((d, idx) => {
-      const btn = el('button', 'day-pill' + (idx === state.selectedDayIdx ? ' active' : ''), d.label);
+      const { shortLabel } = splitDayLabel(d.label);
+      const isToday = isDayToday(d.label);
+      const pillLabel = isToday ? `${shortLabel} · Today` : shortLabel;
+      const btn = el(
+        'button',
+        'day-pill' + (idx === state.selectedDayIdx ? ' active' : '') + (isToday ? ' today-pill' : ''),
+        pillLabel
+      );
       btn.type = 'button';
       btn.setAttribute('role', 'tab');
       btn.setAttribute('aria-selected', String(idx === state.selectedDayIdx));
+      btn.title = d.label;
       btn.addEventListener('click', () => {
         state.selectedDayIdx = idx;
+        state.dayPickedByUser = true;
         state.selectedFilter = 'All';
         state.selectedStopKey = null;
         render();
@@ -959,6 +1301,7 @@
   function renderTimeline(city, day) {
     const titleEl = document.getElementById('day-title');
     const metaEl = document.getElementById('day-meta');
+    const sortBtn = document.getElementById('sort-time-btn');
     const listEl = document.getElementById('stops-list');
     const emptyEl = document.getElementById('empty-state');
     clearNode(listEl);
@@ -966,20 +1309,28 @@
     if (!city || !day) {
       titleEl.textContent = city ? city.name : 'No Itinerary Loaded';
       metaEl.textContent = '';
+      if (sortBtn) sortBtn.classList.add('hidden');
       emptyEl.textContent = 'No stops found for this city yet.';
       emptyEl.classList.remove('hidden');
       return;
     }
 
-    titleEl.textContent = day.label;
+    const { shortLabel, subtitle } = splitDayLabel(day.label);
+    titleEl.textContent = subtitle || shortLabel;
     const dayStops = day.stops || [];
     const shownStops = filteredStops(day);
-    metaEl.textContent = `${city.name} (${dayStops.length} stop${dayStops.length === 1 ? '' : 's'})`;
+    metaEl.textContent = subtitle
+      ? `${shortLabel} · ${dayStops.length} stop${dayStops.length === 1 ? '' : 's'}`
+      : `${city.name} · ${dayStops.length} stop${dayStops.length === 1 ? '' : 's'}`;
+
+    if (sortBtn) {
+      sortBtn.classList.toggle('hidden', isDaySortedByTime(day));
+    }
 
     if (!shownStops.length) {
       emptyEl.textContent = dayStops.length
         ? 'No stops match this filter. Tap "All" to view the full day.'
-        : 'No stops yet for this day. Tap "+ Add stop" to add one.';
+        : 'No stops yet for this day. Tap "+" at the top to add one.';
       emptyEl.classList.remove('hidden');
       return;
     }
@@ -992,51 +1343,77 @@
       const dayIdx = dayStops.indexOf(stop);
       const displayNum = dayIdx >= 0 ? dayIdx + 1 : visIdx + 1;
       const isSelected = state.selectedStopKey === key;
+      const isExpanded = state.expandedNotes.has(key);
+      const isCutoff = stop.tier === 'Cutoff';
 
       const li = el('li', 'stop-item');
       li.dataset.stopKey = key;
 
       const card = el(
         'article',
-        'stop-card' + (stop.done ? ' done' : '') + (isSelected ? ' selected' : '')
+        'stop-card' +
+          (stop.done ? ' done' : '') +
+          (isSelected ? ' selected' : '') +
+          (isExpanded ? ' expanded' : '') +
+          (isCutoff ? ' cutoff-card' : '')
       );
 
+      const toggleExpanded = () => {
+        if (state.expandedNotes.has(key)) {
+          state.expandedNotes.delete(key);
+        } else {
+          state.expandedNotes.add(key);
+          state.selectedStopKey = key;
+        }
+        render();
+      };
+
       const top = el('div', 'stop-top');
+      top.addEventListener('click', toggleExpanded);
+
       const pinClass = stop.done
         ? 'done'
         : stop.tier === '#1 Must'
           ? 'must'
-          : stop.tier === 'Cutoff'
+          : isCutoff
             ? 'cutoff'
             : '';
       const pinBtn = el('button', 'pin-num' + (pinClass ? ' ' + pinClass : ''), String(displayNum));
       pinBtn.type = 'button';
-      pinBtn.title = 'Focus on map';
-      pinBtn.addEventListener('click', () => focusStopOnMap(city, day, stop));
+      pinBtn.title = 'Show on map';
+      pinBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        focusStopOnMap(city, day, stop);
+      });
 
       const main = el('div', 'stop-main');
       const metaLine = el('div', 'stop-meta-line');
       metaLine.appendChild(el('span', 'stop-time', stop.time || 'Flex'));
-      if (stop.tier) {
-        metaLine.appendChild(el('span', 'tier-badge ' + tierClass(stop.tier), stop.tier));
+      if (stop.tier === '#1 Must' || isCutoff) {
+        metaLine.appendChild(el('span', 'tier-badge ' + tierClass(stop.tier), stop.tier === '#1 Must' ? 'Must' : 'Cutoff'));
       }
       if (stop.tag) {
         metaLine.appendChild(el('span', 'tag-badge', stop.tag));
       }
       main.appendChild(metaLine);
 
-      const nameEl = el('h3', 'stop-title', stop.name);
-      nameEl.addEventListener('click', () => focusStopOnMap(city, day, stop));
-      main.appendChild(nameEl);
+      main.appendChild(el('h3', 'stop-title', stop.name));
 
-      if (stop.quickTip) {
-        main.appendChild(el('p', 'stop-tip', stop.quickTip));
+      const cleanedTip = cleanQuickTip(stop.quickTip);
+      if (cleanedTip) {
+        main.appendChild(el('p', 'stop-tip', cleanedTip));
       }
+
+      const rightControls = el('div', 'stop-right-controls');
+      const chevron = el('span', 'expand-chevron', '▾');
+      chevron.setAttribute('aria-hidden', 'true');
+      rightControls.appendChild(chevron);
 
       const checkBtn = el('button', 'check-btn' + (stop.done ? ' checked' : ''), '✓');
       checkBtn.type = 'button';
       checkBtn.setAttribute('aria-label', stop.done ? `Mark ${stop.name} not done` : `Mark ${stop.name} done`);
-      checkBtn.addEventListener('click', async () => {
+      checkBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
         const nextDone = !stop.done;
         stop.done = nextDone;
         render();
@@ -1053,85 +1430,134 @@
           render();
         }
       });
+      rightControls.appendChild(checkBtn);
 
       top.appendChild(pinBtn);
       top.appendChild(main);
-      top.appendChild(checkBtn);
+      top.appendChild(rightControls);
       card.appendChild(top);
 
-      if (stop.fullNotes && state.expandedNotes.has(key)) {
-        card.appendChild(el('div', 'stop-notes', stop.fullNotes));
+      if (isExpanded) {
+        const expanded = el('div', 'stop-expanded');
+
+        const { subStops, remainder } = extractSubStops(stop.fullNotes, city.name);
+
+        // 1. Critical Facts Grid (Cluster-aware: Hours/Cutoff, Cost/Fee, Hygiene/Rating, Location/Contact)
+        const facts = extractCriticalFacts(stop, subStops.length > 0);
+        if (facts.length) {
+          const grid = el('div', 'critical-facts');
+          facts.forEach((f) => {
+            const box = el(
+              'div',
+              'fact-box' + (f.tone === 'alert' ? ' alert-fact' : f.tone === 'good' ? ' good-fact' : '')
+            );
+            box.appendChild(el('div', 'fact-label', f.label));
+            box.appendChild(el('div', 'fact-value', f.value));
+            grid.appendChild(box);
+          });
+          expanded.appendChild(grid);
+        }
+
+        // 2. Individual Sub-Stops (for multi-stop walking clusters) + Readable Notes
+        if (subStops.length) {
+          const subSec = el('div', 'substop-section');
+          subSec.appendChild(el('div', 'substop-heading', `Stops in this walk (${subStops.length})`));
+          const subUl = el('ul', 'substop-list');
+          subStops.forEach((sub) => {
+            const subLi = el('li', 'substop-row');
+            const txt = el('div', 'substop-text');
+            txt.appendChild(el('div', 'substop-name', sub.name));
+            if (sub.detail) txt.appendChild(el('div', 'substop-detail', sub.detail));
+            subLi.appendChild(txt);
+
+            const mLink = el('a', 'substop-map-link', 'Maps');
+            mLink.href = buildGoogleMapsUrl(sub.query, '');
+            mLink.target = '_blank';
+            mLink.rel = 'noopener noreferrer';
+            subLi.appendChild(mLink);
+            subUl.appendChild(subLi);
+          });
+          subSec.appendChild(subUl);
+          expanded.appendChild(subSec);
+        }
+
+        if (remainder) {
+          expanded.appendChild(el('p', 'stop-notes', remainder));
+        }
+
+        if (stop.transitNext) {
+          expanded.appendChild(el('div', 'stop-next-line', `Next: ${stop.transitNext}`));
+        }
+
+        // 3. Clean 2-group footer: primary map nav on left, muted reorder/edit on right
+        const actions = el('div', 'stop-actions');
+        const navGroup = el('div', 'stop-nav-group');
+
+        const appleHref = safeHttpsUrl(stop.appleMapsUrl) || buildAppleMapsUrl(stop.name, city.name, stop.lat, stop.lng);
+        const appleLink = el('a', 'map-btn apple', 'Apple Maps');
+        appleLink.href = appleHref;
+        appleLink.target = '_blank';
+        appleLink.rel = 'noopener noreferrer';
+        navGroup.appendChild(appleLink);
+
+        const googleHref = safeHttpsUrl(stop.mapsUrl) || buildGoogleMapsUrl(stop.name, city.name);
+        const googleLink = el('a', 'map-btn google', 'Google Maps');
+        googleLink.href = googleHref;
+        googleLink.target = '_blank';
+        googleLink.rel = 'noopener noreferrer';
+        navGroup.appendChild(googleLink);
+
+        if (typeof stop.lat === 'number' && typeof stop.lng === 'number') {
+          const pinActionBtn = el('button', 'map-btn', 'Pin');
+          pinActionBtn.type = 'button';
+          pinActionBtn.title = 'Focus stop on map';
+          pinActionBtn.addEventListener('click', () => focusStopOnMap(city, day, stop));
+          navGroup.appendChild(pinActionBtn);
+        }
+
+        actions.appendChild(navGroup);
+
+        const utilGroup = el('div', 'stop-util-group');
+        const upBtn = el('button', 'mini-btn', '↑');
+        upBtn.type = 'button';
+        upBtn.title = canReorder ? 'Move stop earlier' : 'Clear filter to reorder';
+        upBtn.disabled = !canReorder || dayIdx <= 0;
+        upBtn.addEventListener('click', () =>
+          postMutation({
+            action: 'move',
+            city: city.name,
+            row: stop.row,
+            expectedName: stop.name,
+            direction: 'up',
+          }).catch(() => {})
+        );
+        utilGroup.appendChild(upBtn);
+
+        const downBtn = el('button', 'mini-btn', '↓');
+        downBtn.type = 'button';
+        downBtn.title = canReorder ? 'Move stop later' : 'Clear filter to reorder';
+        downBtn.disabled = !canReorder || dayIdx < 0 || dayIdx >= dayStops.length - 1;
+        downBtn.addEventListener('click', () =>
+          postMutation({
+            action: 'move',
+            city: city.name,
+            row: stop.row,
+            expectedName: stop.name,
+            direction: 'down',
+          }).catch(() => {})
+        );
+        utilGroup.appendChild(downBtn);
+
+        const editBtn = el('button', 'mini-btn', 'Edit');
+        editBtn.type = 'button';
+        editBtn.addEventListener('click', () => openStopModal(city, day, stop));
+        utilGroup.appendChild(editBtn);
+
+        actions.appendChild(utilGroup);
+        expanded.appendChild(actions);
+        card.appendChild(expanded);
       }
 
-      const actions = el('div', 'stop-actions');
-
-      const appleHref = safeHttpsUrl(stop.appleMapsUrl) || buildAppleMapsUrl(stop.name, city.name, stop.lat, stop.lng);
-      const appleLink = el('a', 'map-btn apple', 'Apple Maps');
-      appleLink.href = appleHref;
-      appleLink.target = '_blank';
-      appleLink.rel = 'noopener noreferrer';
-      actions.appendChild(appleLink);
-
-      const googleHref = safeHttpsUrl(stop.mapsUrl) || buildGoogleMapsUrl(stop.name, city.name);
-      const googleLink = el('a', 'map-btn google', 'Google Maps');
-      googleLink.href = googleHref;
-      googleLink.target = '_blank';
-      googleLink.rel = 'noopener noreferrer';
-      actions.appendChild(googleLink);
-
-      if (stop.fullNotes) {
-        const notesOpen = state.expandedNotes.has(key);
-        const notesBtn = el('button', 'mini-btn', notesOpen ? 'Hide notes' : 'Notes');
-        notesBtn.type = 'button';
-        notesBtn.addEventListener('click', () => {
-          if (state.expandedNotes.has(key)) {
-            state.expandedNotes.delete(key);
-          } else {
-            state.expandedNotes.add(key);
-          }
-          render();
-        });
-        actions.appendChild(notesBtn);
-      }
-
-      actions.appendChild(el('div', 'actions-spacer'));
-
-      const upBtn = el('button', 'mini-btn', '↑');
-      upBtn.type = 'button';
-      upBtn.title = canReorder ? 'Move stop earlier' : 'Clear filter to reorder';
-      upBtn.disabled = !canReorder || dayIdx <= 0;
-      upBtn.addEventListener('click', () =>
-        postMutation({
-          action: 'move',
-          city: city.name,
-          row: stop.row,
-          expectedName: stop.name,
-          direction: 'up',
-        }).catch(() => {})
-      );
-      actions.appendChild(upBtn);
-
-      const downBtn = el('button', 'mini-btn', '↓');
-      downBtn.type = 'button';
-      downBtn.title = canReorder ? 'Move stop later' : 'Clear filter to reorder';
-      downBtn.disabled = !canReorder || dayIdx < 0 || dayIdx >= dayStops.length - 1;
-      downBtn.addEventListener('click', () =>
-        postMutation({
-          action: 'move',
-          city: city.name,
-          row: stop.row,
-          expectedName: stop.name,
-          direction: 'down',
-        }).catch(() => {})
-      );
-      actions.appendChild(downBtn);
-
-      const editBtn = el('button', 'mini-btn', 'Edit');
-      editBtn.type = 'button';
-      editBtn.addEventListener('click', () => openStopModal(city, day, stop));
-      actions.appendChild(editBtn);
-
-      card.appendChild(actions);
       li.appendChild(card);
 
       if (visIdx < shownStops.length - 1 && stop.transitNext) {
@@ -1206,34 +1632,71 @@
     const detail = document.getElementById('sync-detail-text');
     const infoConnectBtn = document.getElementById('info-connect-btn');
     const infoShareBtn = document.getElementById('info-share-btn');
+    const waBtn = document.getElementById('info-whatsapp-btn');
     if (state.config.apiUrl) {
       const ts = state.lastSyncedAt ? state.lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'cached';
       detail.textContent = `Connected to your private Google Sheet backend (${ts}). All changes sync two-way across iPhone, iPad, and Google Sheets.`;
       infoConnectBtn.textContent = 'Connection & Share Settings';
       infoShareBtn.textContent = 'Copy Partner Link';
       infoShareBtn.classList.remove('hidden');
+      if (waBtn) {
+        const shareUrl = buildPartnerShareUrl(state.config.apiUrl, state.config.accessKey);
+        const msg = `${city ? city.name : 'Trip'} live itinerary & map:\n${shareUrl}`;
+        waBtn.href = 'https://wa.me/?text=' + encodeURIComponent(msg);
+        waBtn.classList.remove('hidden');
+      }
     } else if (state.bundleKey) {
       const ts = state.lastSyncedAt ? state.lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'cached';
-      detail.textContent = `Unlocked via Private Magic Link (${ts}). Check-offs and edits save on this device; ask your assistant in chat to deploy updates to both phones.`;
+      detail.textContent = `Unlocked via Private Magic Link (${ts}). Check-offs and edits save on this device.`;
       infoConnectBtn.textContent = 'Magic Link & Settings';
       infoShareBtn.textContent = 'Copy 1-Tap Magic Link';
       infoShareBtn.classList.remove('hidden');
+      if (waBtn) {
+        const shareUrl = buildMagicLinkUrl(state.bundleKey);
+        const msg = `${city ? city.name : 'Trip'} itinerary & map (tap to open in Safari):\n${shareUrl}`;
+        waBtn.href = 'https://wa.me/?text=' + encodeURIComponent(msg);
+        waBtn.classList.remove('hidden');
+      }
     } else {
       detail.textContent = 'Running built-in Tokyo Demo itinerary in browser storage. Open your 1-tap magic link or connect a passkey to view your private trip.';
       infoConnectBtn.textContent = 'Unlock Private Trip';
       infoShareBtn.classList.add('hidden');
+      if (waBtn) waBtn.classList.add('hidden');
     }
+  }
+
+  function createTileLayer(useFallback) {
+    if (useFallback) {
+      return window.L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+        maxZoom: 19,
+        attribution: '&copy; Esri',
+      });
+    }
+    return window.L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors',
+    });
   }
 
   function ensureMap() {
     if (state.map || typeof window.L === 'undefined') return;
     const mapContainer = document.getElementById('map');
+    if (!mapContainer || mapContainer.offsetWidth === 0 || mapContainer.offsetHeight === 0) {
+      return;
+    }
     state.map = window.L.map(mapContainer, { zoomControl: true }).setView([40.758, -73.9855], 12);
-    state.tileLayer = window.L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-      subdomains: 'abcd',
-      maxZoom: 19,
-      attribution: '&copy; OpenStreetMap &copy; CARTO',
-    }).addTo(state.map);
+    state.tileErrorCount = 0;
+    state.tileFallbackActive = false;
+    state.tileLayer = createTileLayer(false);
+    state.tileLayer.on('tileerror', () => {
+      state.tileErrorCount += 1;
+      if (!state.tileFallbackActive && state.tileErrorCount >= 3 && state.map) {
+        state.tileFallbackActive = true;
+        state.map.removeLayer(state.tileLayer);
+        state.tileLayer = createTileLayer(true).addTo(state.map);
+      }
+    });
+    state.tileLayer.addTo(state.map);
     state.markersLayer = window.L.layerGroup().addTo(state.map);
     state.polylineLayer = window.L.layerGroup().addTo(state.map);
   }
@@ -1248,9 +1711,23 @@
     dock.classList.remove('hidden');
     const info = el('div', 'selected-dock-info');
     info.appendChild(el('div', 'selected-dock-title', stop.name));
-    info.appendChild(el('div', 'selected-dock-sub', `${stop.time || 'Flex'}${stop.tier ? ' • ' + stop.tier : ''}`));
+    const tip = cleanQuickTip(stop.quickTip);
+    info.appendChild(el('div', 'selected-dock-sub', `${stop.time || 'Flex'}${tip ? ' · ' + tip : ''}`));
 
     const acts = el('div', 'selected-dock-actions');
+    const detailsBtn = el('button', 'map-btn', 'Details');
+    detailsBtn.type = 'button';
+    detailsBtn.addEventListener('click', () => {
+      const key = stopKey(city.name, day.label, stop);
+      state.selectedStopKey = key;
+      state.expandedNotes.add(key);
+      if (window.innerWidth < 820) {
+        switchMobileTab('plan');
+      }
+      render();
+      setTimeout(() => highlightSelectedCard(key), 60);
+    });
+
     const appleA = el('a', 'map-btn apple', 'Apple');
     appleA.href = safeHttpsUrl(stop.appleMapsUrl) || buildAppleMapsUrl(stop.name, city.name, stop.lat, stop.lng);
     appleA.target = '_blank';
@@ -1261,6 +1738,7 @@
     googleA.target = '_blank';
     googleA.rel = 'noopener noreferrer';
 
+    acts.appendChild(detailsBtn);
     acts.appendChild(appleA);
     acts.appendChild(googleA);
     dock.appendChild(info);
@@ -1270,7 +1748,8 @@
   function buildPopupElement(city, stop) {
     const box = el('div', 'popup-box');
     box.appendChild(el('div', 'popup-title', stop.name));
-    box.appendChild(el('div', 'popup-meta', `${stop.time || 'Flex'}${stop.quickTip ? ' | ' + stop.quickTip : ''}`));
+    const tip = cleanQuickTip(stop.quickTip);
+    box.appendChild(el('div', 'popup-meta', `${stop.time || 'Flex'}${tip ? ' · ' + tip : ''}`));
     const links = el('div', 'popup-links');
     const aLink = el('a', 'popup-link', 'Apple Maps');
     aLink.href = safeHttpsUrl(stop.appleMapsUrl) || buildAppleMapsUrl(stop.name, city.name, stop.lat, stop.lng);
@@ -1291,13 +1770,21 @@
   let currentBoundsCoords = [];
 
   function renderMap(city, day) {
-    ensureMap();
-    document.getElementById('map-title').textContent = day ? `${day.label} Map` : 'Route Map';
+    const { shortLabel } = splitDayLabel(day ? day.label : '');
+    document.getElementById('map-title').textContent = shortLabel ? `${shortLabel} Route` : 'Route Map';
     const fallback = document.getElementById('map-fallback');
 
-    if (!state.map) {
+    ensureMap();
+
+    if (typeof window.L === 'undefined') {
       fallback.textContent = 'Interactive map library unavailable offline. Apple and Google Maps links remain active.';
       fallback.classList.remove('hidden');
+      return;
+    }
+
+    // If map container is currently hidden (e.g. mobile Plan tab), defer Leaflet drawing until Map tab is opened
+    if (!state.map) {
+      fallback.classList.add('hidden');
       return;
     }
 
@@ -1348,7 +1835,10 @@
         popupAnchor: [0, -14],
       });
 
-      const marker = window.L.marker([stop.lat, stop.lng], { icon });
+      const marker = window.L.marker([stop.lat, stop.lng], {
+        icon,
+        zIndexOffset: isSelected ? 1000 : displayNum,
+      });
       marker.bindPopup(buildPopupElement(city, stop));
       marker.on('click', () => {
         state.selectedStopKey = key;
@@ -1381,6 +1871,8 @@
 
   function fitMapToBounds() {
     if (!state.map || !currentBoundsCoords.length) return;
+    const container = document.getElementById('map');
+    if (!container || container.offsetWidth === 0 || container.offsetHeight === 0) return;
     if (currentBoundsCoords.length === 1) {
       state.map.setView(currentBoundsCoords[0], 14);
     } else {
@@ -1406,21 +1898,34 @@
   function focusStopOnMap(city, day, stop) {
     const key = stopKey(city.name, day.label, stop);
     state.selectedStopKey = key;
-    renderSelectedDock(city, day, stop);
-    highlightSelectedCard(key);
-    const entry = state.markersByKey.get(key);
-    if (entry && state.map) {
-      if (window.innerWidth < 820 && document.body.dataset.tab !== 'map') {
-        switchMobileTab('map');
-      }
-      setTimeout(() => {
-        if (!state.map) return;
+    if (typeof stop.lat !== 'number' || typeof stop.lng !== 'number') {
+      showToast('No coordinates set for this stop yet');
+      return;
+    }
+    if (window.innerWidth < 820 && document.body.dataset.tab !== 'map') {
+      switchMobileTab('map', true);
+    }
+    requestAnimationFrame(() => {
+      syncTopbarHeightVar();
+      renderMap(city, day);
+      const entry = state.markersByKey.get(key);
+      if (state.map && entry) {
         state.map.invalidateSize();
         state.map.setView([stop.lat, stop.lng], 15, { animate: true });
         entry.marker.openPopup();
-      }, 80);
-    } else if (!entry) {
-      showToast('No coordinates set for this stop yet');
+      }
+      renderSelectedDock(city, day, stop);
+      highlightSelectedCard(key);
+    });
+  }
+
+  function syncTopbarHeightVar() {
+    const topbar = document.getElementById('topbar');
+    if (topbar) {
+      const h = Math.ceil(topbar.getBoundingClientRect().height);
+      if (h > 0) {
+        document.documentElement.style.setProperty('--topbar-h', `${h}px`);
+      }
     }
   }
 
@@ -1429,24 +1934,29 @@
     const city = currentCity();
     const day = currentDay(city);
     renderTopBar(cities, city);
+    syncTopbarHeightVar();
     renderTimeline(city, day);
     renderInfoPane(city);
     renderMap(city, day);
     updateWeatherLinks();
   }
 
-  function switchMobileTab(tab) {
+  function switchMobileTab(tab, skipAutoFit) {
     document.body.dataset.tab = tab;
     document.querySelectorAll('.nav-tab').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.target === tab);
     });
     if (tab === 'map') {
-      setTimeout(() => {
+      requestAnimationFrame(() => {
+        syncTopbarHeightVar();
+        const city = currentCity();
+        const day = currentDay(city);
+        renderMap(city, day);
         if (state.map) {
           state.map.invalidateSize();
-          fitMapToBounds();
+          if (!skipAutoFit) fitMapToBounds();
         }
-      }, 60);
+      });
     }
   }
 
@@ -1624,7 +2134,23 @@
       openStopModal(city, currentDay(city), null);
     };
     document.getElementById('add-stop-header-btn').addEventListener('click', triggerAddStop);
-    document.getElementById('add-stop-day-btn').addEventListener('click', triggerAddStop);
+
+    const sortTimeBtn = document.getElementById('sort-time-btn');
+    if (sortTimeBtn) {
+      sortTimeBtn.addEventListener('click', async () => {
+        const city = currentCity();
+        const day = currentDay(city);
+        if (!city || !day) return;
+        if (state.config.apiUrl) {
+          day.stops = sortStopsChronologically(day.stops);
+          render();
+          showToast('Sorted by time');
+        } else {
+          await postMutation({ action: 'sort', city: city.name, day: day.label }).catch(() => {});
+          showToast('Sorted by time');
+        }
+      });
+    }
 
     document.getElementById('close-stop-modal').addEventListener('click', closeStopModal);
     document.getElementById('cancel-stop-btn').addEventListener('click', closeStopModal);
@@ -1732,6 +2258,7 @@
       state.payload = null;
       state.selectedCityIdx = 0;
       state.selectedDayIdx = 0;
+      state.dayPickedByUser = false;
       closeConnectModal();
       await fetchEncryptedBundle(false);
     });
@@ -1752,6 +2279,7 @@
       closeConnectModal();
       if (state.bundleKey) {
         state.payload = null;
+        state.dayPickedByUser = false;
         await fetchEncryptedBundle(false);
         showToast('Local edits reset to published bundle');
       }
@@ -1793,6 +2321,7 @@
       state.payload = null;
       state.selectedCityIdx = 0;
       state.selectedDayIdx = 0;
+      state.dayPickedByUser = false;
       closeConnectModal();
       await fetchLivePayload(false);
     });
@@ -1802,8 +2331,9 @@
       saveStoredBundleKey('');
       state.selectedCityIdx = 0;
       state.selectedDayIdx = 0;
+      state.dayPickedByUser = false;
       state.selectedFilter = 'All';
-      state.payload = loadDemoPayload();
+      setPayloadWithSchedule(loadDemoPayload(), false);
       setSyncIndicator('demo', 'Demo');
       closeConnectModal();
       render();
@@ -1815,8 +2345,9 @@
       saveDemoPayload(fresh);
       state.selectedCityIdx = 0;
       state.selectedDayIdx = 0;
+      state.dayPickedByUser = false;
       state.selectedFilter = 'All';
-      state.payload = fresh;
+      setPayloadWithSchedule(fresh, false);
       closeConnectModal();
       render();
       showToast('Demo itinerary reset');
@@ -1830,7 +2361,8 @@
       localStorage.removeItem(BUNDLE_DONE_STORAGE);
       state.selectedCityIdx = 0;
       state.selectedDayIdx = 0;
-      state.payload = loadDemoPayload();
+      state.dayPickedByUser = false;
+      setPayloadWithSchedule(loadDemoPayload(), false);
       setSyncIndicator('demo', 'Demo');
       closeConnectModal();
       render();
@@ -1838,12 +2370,32 @@
     });
 
     const handleResize = () => {
+      syncTopbarHeightVar();
+      if (!state.map && window.innerWidth >= 820) {
+        const city = currentCity();
+        renderMap(city, currentDay(city));
+      }
       if (state.map) {
         state.map.invalidateSize();
       }
     };
     window.addEventListener('resize', handleResize);
     window.addEventListener('orientationchange', () => setTimeout(handleResize, 200));
+
+    if (typeof window.ResizeObserver !== 'undefined') {
+      const topbarEl = document.getElementById('topbar');
+      if (topbarEl) {
+        new window.ResizeObserver(syncTopbarHeightVar).observe(topbarEl);
+      }
+      const mapEl = document.getElementById('map');
+      if (mapEl) {
+        new window.ResizeObserver(() => {
+          if (state.map && mapEl.offsetWidth > 0 && mapEl.offsetHeight > 0) {
+            state.map.invalidateSize();
+          }
+        }).observe(mapEl);
+      }
+    }
   }
 
   function registerServiceWorker() {
@@ -1862,20 +2414,20 @@
     if (state.config.apiUrl) {
       const cached = loadLiveCache();
       if (cached && cached.payload) {
-        state.payload = cached.payload;
+        setPayloadWithSchedule(cached.payload, false);
         render();
       }
       fetchLivePayload(true);
     } else if (state.bundleKey) {
       const localSaved = loadBundleLocal();
       if (localSaved && localSaved.payload) {
-        state.payload = localSaved.payload;
+        setPayloadWithSchedule(localSaved.payload, false);
         setSyncIndicator('ok', 'Unlocked');
         render();
       }
       fetchEncryptedBundle(hashMode === 'bundle');
     } else {
-      state.payload = loadDemoPayload();
+      setPayloadWithSchedule(loadDemoPayload(), false);
       setSyncIndicator('demo', 'Demo');
       render();
     }

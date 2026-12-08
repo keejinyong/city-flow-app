@@ -21,22 +21,22 @@
   <header class="topbar" id="topbar">
     <div class="topbar-row">
       <div class="brand">
-        <img src="./icon.svg" alt="" class="brand-icon" width="28" height="28">
+        <img src="./icon.svg" alt="" class="brand-icon" width="26" height="26">
         <div class="brand-text">
-          <h1 class="brand-title">City Flow</h1>
+          <h1 class="brand-title" id="brand-title">City Flow</h1>
           <span class="mode-badge" id="mode-badge">Demo</span>
         </div>
       </div>
 
-      <div class="city-pills" id="city-pills" role="tablist" aria-label="Cities"></div>
+      <div class="city-pills hidden" id="city-pills" role="tablist" aria-label="Cities"></div>
 
       <div class="top-actions">
-        <button type="button" class="pill-btn sync-pill" id="sync-btn" title="Refresh from sheet">
+        <button type="button" class="pill-btn sync-pill" id="sync-btn" title="Refresh itinerary">
           <span class="sync-dot" id="sync-dot"></span>
           <span id="sync-label">Demo</span>
         </button>
         <a href="https://keejinyong.github.io/weather/" id="weather-header-link" class="icon-btn weather-link" target="_blank" rel="noopener noreferrer" aria-label="Live Weather" title="Live Weather">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="4"></circle>
             <path d="M12 2v2"></path>
             <path d="M12 20v2"></path>
@@ -49,13 +49,13 @@
           </svg>
         </a>
         <button type="button" class="icon-btn" id="add-stop-header-btn" aria-label="Add stop" title="Add stop">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
             <line x1="12" y1="5" x2="12" y2="19"></line>
             <line x1="5" y1="12" x2="19" y2="12"></line>
           </svg>
         </button>
         <button type="button" class="icon-btn" id="connect-btn" aria-label="Connect and share" title="Connect and share">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"></circle>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
           </svg>
@@ -63,26 +63,35 @@
       </div>
     </div>
 
-    <div class="alert-banner hidden" id="city-alert" role="status"></div>
-
-    <div class="controls-bar">
+    <div class="day-bar">
       <div class="day-pills" id="day-pills" role="tablist" aria-label="Days"></div>
-      <div class="filter-row">
-        <div class="filter-chips" id="filter-chips"></div>
-        <span class="progress-text" id="progress-text">0 / 0 done</span>
-      </div>
     </div>
   </header>
 
   <div class="workspace" id="workspace">
     <div class="left-col">
       <main class="pane pane-plan" id="timeline-pane">
+        <details class="alert-disclosure hidden" id="city-alert-details">
+          <summary class="alert-summary">
+            <span class="alert-summary-label">Alerts &amp; Base Info</span>
+            <span class="alert-summary-preview" id="city-alert-preview"></span>
+          </summary>
+          <div class="alert-body" id="city-alert" role="status"></div>
+        </details>
+
         <div class="day-header-card" id="day-header-card">
-          <div>
+          <div class="day-header-main">
             <h2 class="day-title" id="day-title">Day</h2>
             <p class="day-meta" id="day-meta"></p>
           </div>
-          <button type="button" class="primary-btn small-btn" id="add-stop-day-btn">+ Add stop</button>
+          <div class="day-header-right">
+            <span class="progress-text" id="progress-text">0 / 0 done</span>
+            <button type="button" class="ghost-btn tiny-btn hidden" id="sort-time-btn" title="Sort stops chronologically">Sort by time</button>
+          </div>
+        </div>
+
+        <div class="filter-row" id="filter-row">
+          <div class="filter-chips" id="filter-chips"></div>
         </div>
 
         <ol class="stops-list" id="stops-list"></ol>
@@ -117,6 +126,7 @@
           <div class="info-action-row">
             <button type="button" class="primary-btn" id="info-connect-btn">Connect Google Sheet</button>
             <button type="button" class="ghost-btn hidden" id="info-share-btn">Copy Partner Link</button>
+            <a id="info-whatsapp-btn" class="ghost-btn hidden weather-link" href="#" target="_blank" rel="noopener noreferrer">Share on WhatsApp</a>
             <a href="https://keejinyong.github.io/weather/" id="weather-info-link" class="ghost-btn weather-link" target="_blank" rel="noopener noreferrer">Open Live Weather</a>
           </div>
         </div>
