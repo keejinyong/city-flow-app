@@ -1142,3 +1142,57 @@ button, input, select, textarea {
   width: 100%;
 }
 
+@media (max-width: 520px) {
+  .topbar {
+    padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 8px max(10px, env(safe-area-inset-left));
+  }
+
+  .topbar-row {
+    flex-wrap: wrap;
+    gap: 6px;
+    justify-content: space-between;
+  }
+
+  .brand {
+    gap: 6px;
+  }
+
+  .brand-icon {
+    width: 26px;
+    height: 26px;
+  }
+
+  .brand-title {
+    font-size: 15px;
+  }
+
+  .mode-badge {
+    display: none;
+  }
+
+  .city-pills {
+    order: 3;
+    flex: 1 0 100%;
+  }
+
+  .city-pills:empty {
+    display: none;
+  }
+
+  .top-actions {
+    gap: 4px;
+    margin-left: auto;
+  }
+
+  .top-actions .icon-btn {
+    min-width: 40px;
+    min-height: 40px;
+    border-radius: 10px;
+  }
+
+  .top-actions .pill-btn {
+    min-height: 40px;
+    padding: 0 8px;
+  }
+}
+
