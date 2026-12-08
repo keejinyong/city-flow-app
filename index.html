@@ -250,34 +250,58 @@
       </div>
       <form id="connect-form" class="modal-body">
         <div class="privacy-box">
-          This web app stores your Web App URL and passcode only in this browser's localStorage. Nothing personal is committed to this repository.
+          Your trip itinerary stays encrypted in this browser. Passkeys are saved only in this browser's localStorage.
         </div>
 
-        <label class="field">
-          <span>Apps Script Web App URL (https://)</span>
-          <input type="url" id="conn-api-url" placeholder="https://script.google.com/macros/s/.../exec">
-        </label>
-
-        <label class="field">
-          <span>Access Passcode (ACCESS_KEY)</span>
-          <input type="password" id="conn-access-key" autocomplete="off" placeholder="Optional if empty on script">
-        </label>
-
-        <div class="share-box hidden" id="share-box">
+        <div class="bundle-box" id="bundle-box">
           <div class="share-box-head">
-            <strong>1-Tap Partner Link</strong>
-            <span>Saves straight into Safari &amp; Add to Home Screen</span>
+            <strong>Private Trip Passkey (1-Tap Magic Link)</strong>
+            <span>Paste a passkey or open your 1-tap magic link once to unlock</span>
           </div>
-          <div class="share-preview" id="share-preview"></div>
-          <button type="button" class="primary-btn full-width" id="copy-partner-link-btn">Copy Partner Share Link</button>
+          <label class="field">
+            <span>Passkey (base64url)</span>
+            <input type="password" id="conn-bundle-key" autocomplete="off" placeholder="Paste passkey or use magic link">
+          </label>
+          <div class="bundle-btn-row">
+            <button type="button" class="primary-btn" id="unlock-bundle-btn">Unlock Private Trip</button>
+            <button type="button" class="ghost-btn hidden" id="copy-magic-link-btn">Copy 1-Tap Magic Link</button>
+            <button type="button" class="ghost-btn hidden" id="reset-bundle-local-btn">Reset Local Edits</button>
+          </div>
+          <div class="share-preview hidden" id="magic-preview"></div>
         </div>
+
+        <details class="advanced-section" id="apps-script-details">
+          <summary>Advanced: Two-Way Google Sheet Sync (Apps Script)</summary>
+          <div class="advanced-inner">
+            <label class="field">
+              <span>Apps Script Web App URL (https://)</span>
+              <input type="url" id="conn-api-url" placeholder="https://script.google.com/macros/s/.../exec">
+            </label>
+
+            <label class="field">
+              <span>Access Passcode (ACCESS_KEY)</span>
+              <input type="password" id="conn-access-key" autocomplete="off" placeholder="Optional if empty on script">
+            </label>
+
+            <div class="share-box hidden" id="share-box">
+              <div class="share-box-head">
+                <strong>Apps Script Partner Link</strong>
+                <span>Saves straight into Safari &amp; Add to Home Screen</span>
+              </div>
+              <div class="share-preview" id="share-preview"></div>
+              <button type="button" class="primary-btn full-width" id="copy-partner-link-btn">Copy Partner Share Link</button>
+            </div>
+
+            <div class="bundle-btn-row">
+              <button type="submit" class="primary-btn" id="save-connect-btn">Save &amp; Sync Sheet</button>
+            </div>
+          </div>
+        </details>
 
         <div class="modal-footer wrap-footer">
           <button type="button" class="ghost-btn" id="use-demo-btn">Switch to Demo</button>
           <button type="button" class="ghost-btn hidden" id="reset-demo-btn">Reset Demo</button>
           <button type="button" class="danger-btn hidden" id="disconnect-btn">Clear Saved</button>
-          <div class="modal-spacer"></div>
-          <button type="submit" class="primary-btn" id="save-connect-btn">Save &amp; Sync</button>
         </div>
       </form>
     </div>

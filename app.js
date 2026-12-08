@@ -4,9 +4,13 @@
   const CONFIG_KEY = 'cityflow_config_v1';
   const CACHE_KEY = 'cityflow_cache_v1';
   const DEMO_KEY = 'cityflow_demo_v1';
+  const BUNDLE_KEY_STORAGE = 'cityflow_bundle_key_v1';
+  const BUNDLE_LOCAL_STORAGE = 'cityflow_bundle_local_v1';
+  const BUNDLE_DONE_STORAGE = 'cityflow_bundle_done_v1';
 
   const state = {
     config: { apiUrl: '', accessKey: '' },
+    bundleKey: '',
     payload: null,
     selectedCityIdx: 0,
     selectedDayIdx: 0,
@@ -246,31 +250,194 @@
     }
   }
 
-  function checkPartnerHashAutoConnect() {
-    const hash = window.location.hash || '';
-    if (!hash || hash.length < 2) return false;
-    const params = new URLSearchParams(hash.slice(1));
-    const api = params.get('api');
-    const k = params.get('k') || '';
-    if (!api) return false;
-    const cleanApi = safeHttpsUrl(api);
+  function base64ToBytes(b64) {
+    const bin = atob(String(b64 || ''));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  }
+
+  function base64UrlToBytes(b64u) {
+    let norm = String(b64u || '').trim().replace(/-/g, '+').replace(/_/g, '/');
+    if (!norm) {
+      throw new Error('Empty base64url key');
+    }
+    while (norm.length % 4) {
+      norm += '=';
+    }
+    return base64ToBytes(norm);
+  }
+
+  function isValidBundleKey(rawKey) {
+    try {
+      return base64UrlToBytes(rawKey).byteLength === 32;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function loadStoredBundleKey() {
+    try {
+      const k = (localStorage.getItem(BUNDLE_KEY_STORAGE) || '').trim();
+      state.bundleKey = k && isValidBundleKey(k) ? k : '';
+    } catch (_err) {
+      state.bundleKey = '';
+    }
+  }
+
+  function saveStoredBundleKey(key) {
+    const cleaned = String(key || '').trim();
+    state.bundleKey = cleaned;
+    if (cleaned) {
+      localStorage.setItem(BUNDLE_KEY_STORAGE, cleaned);
+    } else {
+      localStorage.removeItem(BUNDLE_KEY_STORAGE);
+    }
+  }
+
+  function loadBundleDoneMap() {
+    try {
+      const raw = localStorage.getItem(BUNDLE_DONE_STORAGE);
+      return raw ? JSON.parse(raw) : {};
+    } catch (_err) {
+      return {};
+    }
+  }
+
+  function saveBundleDoneMap(doneMap) {
+    try {
+      localStorage.setItem(BUNDLE_DONE_STORAGE, JSON.stringify(doneMap || {}));
+    } catch (_err) {
+      // Ignore storage quota errors
+    }
+  }
+
+  function loadBundleLocal() {
+    try {
+      const raw = localStorage.getItem(BUNDLE_LOCAL_STORAGE);
+      return raw ? JSON.parse(raw) : null;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function saveBundleLocal(baseUpdatedAt, payload) {
+    try {
+      localStorage.setItem(
+        BUNDLE_LOCAL_STORAGE,
+        JSON.stringify({ baseUpdatedAt: String(baseUpdatedAt || ''), payload })
+      );
+    } catch (_err) {
+      // Ignore storage quota errors
+    }
+  }
+
+  function doneMapKey(cityName, dayLabel, stopName) {
+    return `${cityName}::${dayLabel}::${stopName}`;
+  }
+
+  function applyDoneMapToPayload(payload, doneMap) {
+    if (!payload || !Array.isArray(payload.cities) || !doneMap) return;
+    payload.cities.forEach((city) => {
+      (city.days || []).forEach((day) => {
+        (day.stops || []).forEach((stop) => {
+          const k = doneMapKey(city.name, day.label, stop.name);
+          if (Object.prototype.hasOwnProperty.call(doneMap, k)) {
+            stop.done = Boolean(doneMap[k]);
+          }
+        });
+      });
+    });
+  }
+
+  function syncDoneMapFromPayload(payload) {
+    if (!payload || !Array.isArray(payload.cities)) return;
+    const map = {};
+    payload.cities.forEach((city) => {
+      (city.days || []).forEach((day) => {
+        (day.stops || []).forEach((stop) => {
+          map[doneMapKey(city.name, day.label, stop.name)] = Boolean(stop.done);
+        });
+      });
+    });
+    saveBundleDoneMap(map);
+  }
+
+  async function decryptBundle(encObj, keyB64Url) {
+    if (!window.crypto || !window.crypto.subtle) {
+      throw new Error('Web Crypto requires HTTPS');
+    }
+    const rawKey = base64UrlToBytes(keyB64Url);
+    if (rawKey.byteLength !== 32) {
+      throw new Error('Passkey must decode to 32 bytes');
+    }
+    const iv = base64ToBytes(encObj.iv);
+    const ct = base64ToBytes(encObj.ct);
+    const cryptoKey = await window.crypto.subtle.importKey(
+      'raw',
+      rawKey,
+      { name: 'AES-GCM' },
+      false,
+      ['decrypt']
+    );
+    const plainBuf = await window.crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv },
+      cryptoKey,
+      ct
+    );
+    return JSON.parse(new TextDecoder().decode(plainBuf));
+  }
+
+  function scrubUrlHash() {
     try {
       history.replaceState(null, '', window.location.pathname + window.location.search);
     } catch (_err) {
       window.location.hash = '';
     }
-    if (!cleanApi) {
-      showToast('Partner link ignored: API URL must use https://');
-      return false;
+  }
+
+  function checkHashAutoConnect() {
+    const hash = window.location.hash || '';
+    if (!hash || hash.length < 2) return false;
+    const params = new URLSearchParams(hash.slice(1));
+    const api = params.get('api');
+    const k = params.get('k') || '';
+    if (api) {
+      scrubUrlHash();
+      const cleanApi = safeHttpsUrl(api);
+      if (!cleanApi) {
+        showToast('Partner link ignored: API URL must use https://');
+        return false;
+      }
+      saveStoredConfig(cleanApi, k);
+      saveStoredBundleKey('');
+      showToast('Connected via Partner Link');
+      return 'sheet';
     }
-    saveStoredConfig(cleanApi, k);
-    showToast('Connected via Partner Link');
-    return true;
+    if (k) {
+      scrubUrlHash();
+      if (!isValidBundleKey(k)) {
+        showToast('Magic link passkey is invalid');
+        return false;
+      }
+      saveStoredBundleKey(k.trim());
+      saveStoredConfig('', '');
+      showToast('Trip unlocked via Magic Link');
+      return 'bundle';
+    }
+    return false;
   }
 
   function buildPartnerShareUrl(apiUrl, accessKey) {
     const base = window.location.origin + window.location.pathname;
     return `${base}#api=${encodeURIComponent(apiUrl)}&k=${encodeURIComponent(accessKey || '')}`;
+  }
+
+  function buildMagicLinkUrl(bundleKey) {
+    const base = window.location.origin + window.location.pathname;
+    return `${base}#k=${encodeURIComponent(String(bundleKey || '').trim())}`;
   }
 
   function saveDemoPayload(payload) {
@@ -319,9 +486,16 @@
     const badge = document.getElementById('mode-badge');
     dot.className = 'sync-dot ' + status;
     labelEl.textContent = label;
-    const isLive = Boolean(state.config.apiUrl);
-    badge.textContent = isLive ? 'Live Sheet' : 'Demo';
-    badge.className = isLive ? 'mode-badge live' : 'mode-badge';
+    if (state.config.apiUrl) {
+      badge.textContent = 'Live Sheet';
+      badge.className = 'mode-badge live';
+    } else if (state.bundleKey) {
+      badge.textContent = 'Private';
+      badge.className = 'mode-badge live';
+    } else {
+      badge.textContent = 'Demo';
+      badge.className = 'mode-badge';
+    }
   }
 
   function buildApiGetUrl(apiUrl, accessKey) {
@@ -374,10 +548,72 @@
     }
   }
 
-  function mutateDemo(body) {
-    const payload = loadDemoPayload();
+  async function fetchEncryptedBundle(quiet) {
+    if (!state.bundleKey) {
+      state.payload = loadDemoPayload();
+      setSyncIndicator('demo', 'Demo');
+      render();
+      return;
+    }
+    setSyncIndicator('busy', 'Unlocking...');
+    try {
+      const resp = await fetch('./data.enc.json', { cache: 'no-cache' });
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const enc = await resp.json();
+      if (!enc || enc.alg !== 'AES-GCM' || !enc.iv || !enc.ct) {
+        throw new Error('Encrypted bundle not published yet');
+      }
+      const decrypted = await decryptBundle(enc, state.bundleKey);
+      if (!decrypted || !Array.isArray(decrypted.cities)) {
+        throw new Error('Decrypted bundle has invalid structure');
+      }
+      const serverUpdated = String(enc.updatedAt || decrypted.updatedAt || '');
+      const localSaved = loadBundleLocal();
+      let activePayload = decrypted;
+      if (localSaved && localSaved.baseUpdatedAt === serverUpdated && localSaved.payload) {
+        activePayload = localSaved.payload;
+      } else {
+        applyDoneMapToPayload(decrypted, loadBundleDoneMap());
+        saveBundleLocal(serverUpdated, decrypted);
+        if (localSaved && !quiet) {
+          showToast('Updated trip loaded');
+        }
+      }
+      state.payload = activePayload;
+      state.lastSyncedAt = new Date();
+      setSyncIndicator('ok', 'Unlocked');
+      if (!quiet && !(localSaved && localSaved.baseUpdatedAt !== serverUpdated)) {
+        showToast('Private trip unlocked');
+      }
+      render();
+    } catch (err) {
+      const localSaved = loadBundleLocal();
+      const errName = err && err.name ? String(err.name) : '';
+      const errMsg = err && err.message ? String(err.message) : String(err);
+      if (errName === 'OperationError' || /passkey|32 bytes|invalid/i.test(errMsg)) {
+        setSyncIndicator('err', 'Wrong key');
+        showToast('Wrong passkey or unreadable bundle');
+        openConnectModal();
+        return;
+      }
+      if (localSaved && localSaved.payload) {
+        state.payload = localSaved.payload;
+        setSyncIndicator('err', 'Offline');
+        if (!quiet) showToast('Offline: showing saved private itinerary');
+        render();
+        return;
+      }
+      setSyncIndicator('err', 'Load error');
+      showToast(`Could not load private bundle: ${errMsg}`);
+      render();
+    }
+  }
+
+  function applyLocalMutation(payload, body) {
     const city = payload.cities.find((c) => c.name === body.city) || payload.cities[state.selectedCityIdx];
-    if (!city) throw new Error('City not found in demo');
+    if (!city) throw new Error('City not found');
 
     if (body.action === 'toggle') {
       for (const day of city.days) {
@@ -464,7 +700,11 @@
         day.stops = day.stops.filter((s) => s.row !== body.row);
       }
     }
+    return payload;
+  }
 
+  function mutateDemo(body) {
+    const payload = applyLocalMutation(loadDemoPayload(), body);
     payload.updatedAt = new Date().toISOString();
     saveDemoPayload(payload);
     state.payload = payload;
@@ -473,47 +713,65 @@
     return { ok: true, payload };
   }
 
-  async function postMutation(body) {
-    if (!state.config.apiUrl) {
-      return mutateDemo(body);
+  function mutateEncryptedLocal(body) {
+    const saved = loadBundleLocal();
+    const baseUpdatedAt = saved ? saved.baseUpdatedAt : '';
+    const working = (saved && saved.payload) || state.payload;
+    if (!working) throw new Error('No unlocked itinerary loaded');
+    const payload = applyLocalMutation(working, body);
+    if (body.action === 'toggle') {
+      syncDoneMapFromPayload(payload);
     }
+    saveBundleLocal(baseUpdatedAt, payload);
+    state.payload = payload;
+    setSyncIndicator('ok', 'Unlocked');
+    render();
+    return { ok: true, payload };
+  }
 
-    setSyncIndicator('busy', 'Saving...');
-    try {
-      const resp = await fetch(state.config.apiUrl, {
-        method: 'POST',
-        redirect: 'follow',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(Object.assign({}, body, { k: state.config.accessKey })),
-      });
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status}`);
-      }
-      const res = await resp.json();
-      if (res && res.conflict && res.payload) {
-        state.payload = res.payload;
-        saveLiveCache(res.payload);
+  async function postMutation(body) {
+    if (state.config.apiUrl) {
+      setSyncIndicator('busy', 'Saving...');
+      try {
+        const resp = await fetch(state.config.apiUrl, {
+          method: 'POST',
+          redirect: 'follow',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(Object.assign({}, body, { k: state.config.accessKey })),
+        });
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status}`);
+        }
+        const res = await resp.json();
+        if (res && res.conflict && res.payload) {
+          state.payload = res.payload;
+          saveLiveCache(res.payload);
+          setSyncIndicator('ok', 'Synced');
+          render();
+          showToast('Refreshed: Sheet had a newer change');
+          return res;
+        }
+        if (!res || !res.ok) {
+          throw new Error((res && res.error) || 'Update failed');
+        }
+        if (res.payload) {
+          state.payload = res.payload;
+          saveLiveCache(res.payload);
+        }
+        state.lastSyncedAt = new Date();
         setSyncIndicator('ok', 'Synced');
         render();
-        showToast('Refreshed: Sheet had a newer change');
         return res;
+      } catch (err) {
+        setSyncIndicator('err', 'Save error');
+        showToast(`Could not save: ${err.message || err}`);
+        throw err;
       }
-      if (!res || !res.ok) {
-        throw new Error((res && res.error) || 'Update failed');
-      }
-      if (res.payload) {
-        state.payload = res.payload;
-        saveLiveCache(res.payload);
-      }
-      state.lastSyncedAt = new Date();
-      setSyncIndicator('ok', 'Synced');
-      render();
-      return res;
-    } catch (err) {
-      setSyncIndicator('err', 'Save error');
-      showToast(`Could not save: ${err.message || err}`);
-      throw err;
     }
+    if (state.bundleKey) {
+      return mutateEncryptedLocal(body);
+    }
+    return mutateDemo(body);
   }
 
   function currentCity() {
@@ -870,10 +1128,17 @@
       const ts = state.lastSyncedAt ? state.lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'cached';
       detail.textContent = `Connected to your private Google Sheet backend (${ts}). All changes sync two-way across iPhone, iPad, and Google Sheets.`;
       infoConnectBtn.textContent = 'Connection & Share Settings';
+      infoShareBtn.textContent = 'Copy Partner Link';
+      infoShareBtn.classList.remove('hidden');
+    } else if (state.bundleKey) {
+      const ts = state.lastSyncedAt ? state.lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'cached';
+      detail.textContent = `Unlocked via Private Magic Link (${ts}). Check-offs and edits save on this device; ask your assistant in chat to deploy updates to both phones.`;
+      infoConnectBtn.textContent = 'Magic Link & Settings';
+      infoShareBtn.textContent = 'Copy 1-Tap Magic Link';
       infoShareBtn.classList.remove('hidden');
     } else {
-      detail.textContent = 'Running built-in Tokyo Demo itinerary in browser storage. Connect your private Google Sheet Web App URL to sync your own trips.';
-      infoConnectBtn.textContent = 'Connect Google Sheet';
+      detail.textContent = 'Running built-in Tokyo Demo itinerary in browser storage. Open your 1-tap magic link or connect a passkey to view your private trip.';
+      infoConnectBtn.textContent = 'Unlock Private Trip';
       infoShareBtn.classList.add('hidden');
     }
   }
@@ -1183,11 +1448,32 @@
     }
   }
 
+  function refreshMagicBoxPreview() {
+    const rawKey = document.getElementById('conn-bundle-key').value.trim();
+    const valid = isValidBundleKey(rawKey);
+    const copyBtn = document.getElementById('copy-magic-link-btn');
+    const resetLocalBtn = document.getElementById('reset-bundle-local-btn');
+    const preview = document.getElementById('magic-preview');
+    copyBtn.classList.toggle('hidden', !valid);
+    resetLocalBtn.classList.toggle('hidden', !state.bundleKey);
+    if (valid) {
+      preview.textContent = `${window.location.origin}${window.location.pathname}#k=...(passkey ready; tap Copy to share)`;
+      preview.classList.remove('hidden');
+    } else {
+      preview.textContent = '';
+      preview.classList.add('hidden');
+    }
+  }
+
   function openConnectModal() {
+    document.getElementById('conn-bundle-key').value = state.bundleKey || '';
     document.getElementById('conn-api-url').value = state.config.apiUrl || '';
     document.getElementById('conn-access-key').value = state.config.accessKey || '';
-    document.getElementById('reset-demo-btn').classList.toggle('hidden', Boolean(state.config.apiUrl));
-    document.getElementById('disconnect-btn').classList.toggle('hidden', !state.config.apiUrl);
+    const detailsEl = document.getElementById('apps-script-details');
+    if (detailsEl) detailsEl.open = Boolean(state.config.apiUrl);
+    document.getElementById('reset-demo-btn').classList.toggle('hidden', Boolean(state.config.apiUrl || state.bundleKey));
+    document.getElementById('disconnect-btn').classList.toggle('hidden', !state.config.apiUrl && !state.bundleKey);
+    refreshMagicBoxPreview();
     refreshShareBoxPreview();
     document.getElementById('connect-modal-backdrop').classList.remove('hidden');
   }
@@ -1228,10 +1514,12 @@
     });
 
     document.getElementById('sync-btn').addEventListener('click', () => {
-      if (!state.config.apiUrl) {
-        openConnectModal();
-      } else {
+      if (state.config.apiUrl) {
         fetchLivePayload(false);
+      } else if (state.bundleKey) {
+        fetchEncryptedBundle(false);
+      } else {
+        openConnectModal();
       }
     });
 
@@ -1239,9 +1527,13 @@
     document.getElementById('connect-btn').addEventListener('click', openConnectModal);
     document.getElementById('info-connect-btn').addEventListener('click', openConnectModal);
     document.getElementById('info-share-btn').addEventListener('click', async () => {
-      if (!state.config.apiUrl) return;
-      const ok = await copyTextSafe(buildPartnerShareUrl(state.config.apiUrl, state.config.accessKey));
-      showToast(ok ? 'Partner link copied! Send it via iMessage/WhatsApp.' : 'Copy failed; open settings to inspect');
+      if (state.config.apiUrl) {
+        const ok = await copyTextSafe(buildPartnerShareUrl(state.config.apiUrl, state.config.accessKey));
+        showToast(ok ? 'Partner link copied! Send it via iMessage/WhatsApp.' : 'Copy failed; open settings to inspect');
+      } else if (state.bundleKey) {
+        const ok = await copyTextSafe(buildMagicLinkUrl(state.bundleKey));
+        showToast(ok ? '1-tap magic link copied! Forward it via iMessage/WhatsApp.' : 'Copy failed; open settings to inspect');
+      }
     });
 
     const triggerAddStop = () => {
@@ -1342,8 +1634,45 @@
     document.getElementById('connect-modal-backdrop').addEventListener('click', (e) => {
       if (e.target.id === 'connect-modal-backdrop') closeConnectModal();
     });
+    document.getElementById('conn-bundle-key').addEventListener('input', refreshMagicBoxPreview);
     document.getElementById('conn-api-url').addEventListener('input', refreshShareBoxPreview);
     document.getElementById('conn-access-key').addEventListener('input', refreshShareBoxPreview);
+
+    document.getElementById('unlock-bundle-btn').addEventListener('click', async () => {
+      const key = document.getElementById('conn-bundle-key').value.trim();
+      if (!isValidBundleKey(key)) {
+        showToast('Enter a valid passkey or use your 1-tap magic link');
+        return;
+      }
+      saveStoredBundleKey(key);
+      saveStoredConfig('', '');
+      state.payload = null;
+      state.selectedCityIdx = 0;
+      state.selectedDayIdx = 0;
+      closeConnectModal();
+      await fetchEncryptedBundle(false);
+    });
+
+    document.getElementById('copy-magic-link-btn').addEventListener('click', async () => {
+      const key = document.getElementById('conn-bundle-key').value.trim();
+      if (!isValidBundleKey(key)) {
+        showToast('Enter a valid passkey first');
+        return;
+      }
+      const ok = await copyTextSafe(buildMagicLinkUrl(key));
+      showToast(ok ? '1-tap magic link copied!' : 'Could not copy to clipboard');
+    });
+
+    document.getElementById('reset-bundle-local-btn').addEventListener('click', async () => {
+      localStorage.removeItem(BUNDLE_LOCAL_STORAGE);
+      localStorage.removeItem(BUNDLE_DONE_STORAGE);
+      closeConnectModal();
+      if (state.bundleKey) {
+        state.payload = null;
+        await fetchEncryptedBundle(false);
+        showToast('Local edits reset to published bundle');
+      }
+    });
 
     document.getElementById('copy-partner-link-btn').addEventListener('click', async () => {
       const apiUrl = safeHttpsUrl(document.getElementById('conn-api-url').value);
@@ -1366,6 +1695,7 @@
       }
       const key = document.getElementById('conn-access-key').value || '';
       saveStoredConfig(cleanUrl, key);
+      saveStoredBundleKey('');
       state.payload = null;
       state.selectedCityIdx = 0;
       state.selectedDayIdx = 0;
@@ -1375,6 +1705,7 @@
 
     document.getElementById('use-demo-btn').addEventListener('click', () => {
       saveStoredConfig('', '');
+      saveStoredBundleKey('');
       state.selectedCityIdx = 0;
       state.selectedDayIdx = 0;
       state.selectedFilter = 'All';
@@ -1399,14 +1730,17 @@
 
     document.getElementById('disconnect-btn').addEventListener('click', () => {
       saveStoredConfig('', '');
+      saveStoredBundleKey('');
       localStorage.removeItem(CACHE_KEY);
+      localStorage.removeItem(BUNDLE_LOCAL_STORAGE);
+      localStorage.removeItem(BUNDLE_DONE_STORAGE);
       state.selectedCityIdx = 0;
       state.selectedDayIdx = 0;
       state.payload = loadDemoPayload();
       setSyncIndicator('demo', 'Demo');
       closeConnectModal();
       render();
-      showToast('Cleared saved sheet settings');
+      showToast('Cleared saved passkey and sheet settings');
     });
 
     const handleResize = () => {
@@ -1426,7 +1760,8 @@
 
   function init() {
     loadStoredConfig();
-    checkPartnerHashAutoConnect();
+    loadStoredBundleKey();
+    const hashMode = checkHashAutoConnect();
     wireEvents();
     registerServiceWorker();
 
@@ -1437,6 +1772,14 @@
         render();
       }
       fetchLivePayload(true);
+    } else if (state.bundleKey) {
+      const localSaved = loadBundleLocal();
+      if (localSaved && localSaved.payload) {
+        state.payload = localSaved.payload;
+        setSyncIndicator('ok', 'Unlocked');
+        render();
+      }
+      fetchEncryptedBundle(hashMode === 'bundle');
     } else {
       state.payload = loadDemoPayload();
       setSyncIndicator('demo', 'Demo');

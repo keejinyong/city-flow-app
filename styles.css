@@ -1033,7 +1033,7 @@ button, input, select, textarea {
   flex: 1;
 }
 
-.privacy-box, .share-box {
+.privacy-box, .share-box, .bundle-box {
   padding: 10px 12px;
   border-radius: 12px;
   background: var(--surface-muted);
@@ -1043,10 +1043,37 @@ button, input, select, textarea {
   color: var(--text-muted);
 }
 
-.share-box {
+.share-box, .bundle-box {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.bundle-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.advanced-section {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: var(--surface);
+}
+
+.advanced-section summary {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.advanced-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
 }
 
 .share-box-head {

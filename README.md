@@ -1,20 +1,16 @@
 # City Flow PWA
 
-A responsive, Wanderlog-style day-by-day travel itinerary app designed for iPhone, iPad, and desktop browsers. This public repository ships UI-only static assets with no personal trip data or credentials bundled inside.
+A responsive, Wanderlog-style day-by-day travel itinerary app built for iPhone, iPad, and desktop browsers. This public repository ships UI-only static assets and optional AES-256-GCM encrypted bundles (`data.enc.json`), keeping private travel details unreadable without your magic-link passkey.
 
-## Features
+## Unlock & Sync Modes
+
+- **1-Tap Encrypted Bundle (`#k=...`):** Open your private magic link once in iPhone or iPad Safari to decrypt `data.enc.json` locally in the browser using the Web Crypto API (`AES-GCM`), save the passkey to `localStorage`, and scrub `#k=` from the URL bar immediately. Check-offs and local edits persist in browser storage across offline use and bundle updates.
+- **Two-Way Google Sheets Sync (`#api=...&k=...`, optional):** Connect a private Google Apps Script Web App (`Execute as: Me`, `ACCESS_KEY`) under **Advanced** in the settings modal for real-time cross-device edits.
+- **Demo Mode:** Opens a generic 2-day Tokyo sample itinerary in browser storage when neither a passkey nor a Sheet API is configured.
+
+## Key Features
 
 - **Responsive iOS & iPadOS Layout:** Side-by-side route map + timeline on iPad and desktop (`>= 820px`), with a frosted bottom tab bar (`Plan` | `Map` | `Info`) on iPhone.
-- **Interactive Route Map:** Numbered pins (`#1 Must`, default, and done states) connected by a dashed daily route polyline on Leaflet 1.9.4, with bidirectional card-to-pin focus.
+- **Interactive Route Map:** Numbered pins (`#1 Must`, default, `Cutoff`, and done states) connected by a dashed daily route polyline on Leaflet 1.9.4 with bidirectional card-to-pin focus.
 - **Apple Maps & Google Maps Buttons:** One-tap native Apple Maps (`https://maps.apple.com/...`) and Google Maps launch buttons on every stop.
-- **Two-Way Google Sheets Sync:** Connects to a private Google Apps Script Web App (`?api=1&k=...` JSON feed and `text/plain;charset=utf-8` `POST` actions for `toggle`, `edit`, `add`, `move`, and `delete`) with optimistic concurrency checks (`expectedName`).
-- **1-Tap Partner Link:** Generate a `#api=...&k=...` share URL from the app settings modal; opening it on another iPhone/iPad saves credentials into `localStorage` and strips the URL hash from browser history immediately.
-- **Offline Ready:** Caches the app shell (`sw.js`) and your latest itinerary snapshot in `localStorage`.
-- **Built-in Demo Mode:** Includes a generic sample 2-day Tokyo itinerary in browser storage so you can preview adding, editing, reordering, and checking off stops immediately.
-
-## Setup
-
-1. Host this repository on GitHub Pages (`main` / `/ (root)`).
-2. Deploy your private Google Apps Script Web App (`Execute as: Me`, `Who has access: Anyone`) backed by your `CITY FLOW` tab and set the `ACCESS_KEY` script property.
-3. Open your GitHub Pages URL on iPhone/iPad Safari, tap the gear icon, paste your `/exec` URL and passcode, tap **Save & Sync**, and tap Safari's **Share -> Add to Home Screen**.
-4. Tap **Copy Partner Share Link** to send a 1-tap setup link to your travel partner.
+- **Add to Home Screen:** Standalone PWA shell (`manifest.webmanifest` + network-first `sw.js`) with offline itinerary caching.
