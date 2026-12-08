@@ -1133,3 +1133,12 @@ button, input, select, textarea {
     bottom: 24px;
   }
 }
+
+.weather-link {
+  text-decoration: none;
+}
+
+.full-width {
+  width: 100%;
+}
+
