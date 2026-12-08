@@ -2395,6 +2395,7 @@
         color: '#FFFFFF',
         weight: 8,
         opacity: 0.9,
+        className: 'route-casing',
         lineCap: 'round',
         lineJoin: 'round',
       }).addTo(state.polylineLayer);
@@ -2952,7 +2953,46 @@
     }
   }
 
+  const THEME_KEY = 'cityflow_theme';
+
+  function currentThemeChoice() {
+    try {
+      const v = localStorage.getItem(THEME_KEY);
+      return v === 'light' || v === 'dark' ? v : 'auto';
+    } catch (_err) {
+      return 'auto';
+    }
+  }
+
+  function applyThemeChoice(choice) {
+    const root = document.documentElement;
+    if (choice === 'light' || choice === 'dark') {
+      root.setAttribute('data-theme', choice);
+    } else {
+      root.removeAttribute('data-theme');
+    }
+    try {
+      if (choice === 'auto') localStorage.removeItem(THEME_KEY);
+      else localStorage.setItem(THEME_KEY, choice);
+    } catch (_err) {
+      // Storage unavailable (private mode); theme still applies for this session
+    }
+    document.querySelectorAll('[data-theme-choice]').forEach((btn) => {
+      const on = btn.dataset.themeChoice === choice;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-checked', String(on));
+    });
+  }
+
+  function wireThemeControl() {
+    applyThemeChoice(currentThemeChoice());
+    document.querySelectorAll('[data-theme-choice]').forEach((btn) => {
+      btn.addEventListener('click', () => applyThemeChoice(btn.dataset.themeChoice));
+    });
+  }
+
   function init() {
+    wireThemeControl();
     loadStoredConfig();
     loadStoredBundleKey();
     const hashMode = checkHashAutoConnect();

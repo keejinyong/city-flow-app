@@ -9,7 +9,16 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="City Flow">
-  <meta name="theme-color" content="#0F172A">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#F4F5F9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0B0D14" media="(prefers-color-scheme: dark)">
+  <script>
+    // Apply saved appearance before first paint to avoid a light flash in dark mode
+    try {
+      var cfTheme = localStorage.getItem('cityflow_theme');
+      if (cfTheme === 'light' || cfTheme === 'dark') document.documentElement.setAttribute('data-theme', cfTheme);
+    } catch (e) {}
+  </script>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="apple-touch-icon" href="./icon-192.png">
   <link rel="icon" type="image/svg+xml" href="./icon.svg">
@@ -274,6 +283,15 @@
         <button type="button" class="icon-btn" id="close-connect-modal" aria-label="Close">✕</button>
       </div>
       <form id="connect-form" class="modal-body">
+        <div class="appearance-row">
+          <span class="appearance-label">Appearance</span>
+          <div class="segmented" id="theme-segmented" role="radiogroup" aria-label="Appearance">
+            <button type="button" class="seg-btn" data-theme-choice="auto" role="radio">Auto</button>
+            <button type="button" class="seg-btn" data-theme-choice="light" role="radio">Light</button>
+            <button type="button" class="seg-btn" data-theme-choice="dark" role="radio">Dark</button>
+          </div>
+        </div>
+
         <div class="privacy-box">
           Your trip itinerary stays encrypted in this browser. Passkeys are saved only in this browser's localStorage.
         </div>
