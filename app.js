@@ -506,6 +506,7 @@
     params.set('c', entries.slice(0, 30).join('|'));
     const activeIdx = Math.max(0, Math.min(state.selectedCityIdx, entries.length - 1));
     params.set('a', String(activeIdx));
+    params.set('from', 'cityflow');
     return `${WEATHER_APP_URL}?${params.toString()}`;
   }
 
