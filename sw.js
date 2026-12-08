@@ -1,4 +1,4 @@
-const CACHE_NAME = 'city-flow-shell-v3';
+const CACHE_NAME = 'city-flow-shell-v4';
 const SHELL_ASSETS = [
   './',
   './index.html',

@@ -7,6 +7,7 @@
   const BUNDLE_KEY_STORAGE = 'cityflow_bundle_key_v1';
   const BUNDLE_LOCAL_STORAGE = 'cityflow_bundle_local_v1';
   const BUNDLE_DONE_STORAGE = 'cityflow_bundle_done_v1';
+  const WEATHER_APP_URL = 'https://keejinyong.github.io/weather/';
 
   const state = {
     config: { apiUrl: '', accessKey: '' },
@@ -438,6 +439,86 @@
   function buildMagicLinkUrl(bundleKey) {
     const base = window.location.origin + window.location.pathname;
     return `${base}#k=${encodeURIComponent(String(bundleKey || '').trim())}`;
+  }
+
+  function medianNum(nums) {
+    const sorted = nums.filter((n) => typeof n === 'number' && Number.isFinite(n)).slice().sort((a, b) => a - b);
+    if (!sorted.length) return null;
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  }
+
+  function cleanWeatherToken(raw, maxLen) {
+    return String(raw || '')
+      .replace(/[\u0000-\u001F\u007F<>~|]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, maxLen);
+  }
+
+  function buildWeatherCitiesUrl() {
+    if (!state.payload || state.payload.isDemo || !Array.isArray(state.payload.cities)) {
+      return WEATHER_APP_URL;
+    }
+    const entries = [];
+    const seen = new Set();
+
+    state.payload.cities.forEach((c) => {
+      const name = cleanWeatherToken(String(c?.name || '').replace(/\s*\(Sample\)\s*$/i, ''), 60);
+      if (!name) return;
+      const lats = [];
+      const lngs = [];
+      (c.days || []).forEach((d) => {
+        (d.stops || []).forEach((s) => {
+          const lat = Number(s?.lat);
+          const lng = Number(s?.lng);
+          if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+            lats.push(lat);
+            lngs.push(lng);
+          }
+        });
+      });
+      if (!lats.length || !lngs.length) return;
+      const lat = medianNum(lats).toFixed(4);
+      const lng = medianNum(lngs).toFixed(4);
+      const dr = cleanWeatherToken(c.dateRange || '', 28);
+      seen.add(name.toLowerCase());
+      entries.push(dr ? `${name}~${lat}~${lng}~~${dr}` : `${name}~${lat}~${lng}~`);
+    });
+
+    if (Array.isArray(state.payload.tripStops)) {
+      state.payload.tripStops.forEach((s) => {
+        const name = cleanWeatherToken(s?.name || s?.city || '', 60);
+        const lat = Number(s?.lat);
+        const lon = Number(s?.lon ?? s?.lng);
+        if (!name || seen.has(name.toLowerCase()) || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
+        const tz = String(s?.tz || '').replace(/[^A-Za-z0-9_/+.-]/g, '').slice(0, 48);
+        const dr = cleanWeatherToken(s?.dateRange || s?.dates || '', 28);
+        seen.add(name.toLowerCase());
+        entries.push(dr ? `${name}~${lat.toFixed(4)}~${lon.toFixed(4)}~${tz}~${dr}` : `${name}~${lat.toFixed(4)}~${lon.toFixed(4)}~${tz}`);
+      });
+    }
+
+    if (!entries.length) {
+      return WEATHER_APP_URL;
+    }
+    const params = new URLSearchParams();
+    params.set('c', entries.slice(0, 30).join('|'));
+    const activeIdx = Math.max(0, Math.min(state.selectedCityIdx, entries.length - 1));
+    params.set('a', String(activeIdx));
+    return `${WEATHER_APP_URL}?${params.toString()}`;
+  }
+
+  function buildWeatherSheetSyncUrl(apiUrl, accessKey) {
+    return `${WEATHER_APP_URL}#api=${encodeURIComponent(apiUrl)}&k=${encodeURIComponent(accessKey || '')}`;
+  }
+
+  function updateWeatherLinks() {
+    const href = buildWeatherCitiesUrl();
+    const hLink = document.getElementById('weather-header-link');
+    const iLink = document.getElementById('weather-info-link');
+    if (hLink) hLink.href = href;
+    if (iLink) iLink.href = href;
   }
 
   function saveDemoPayload(payload) {
@@ -1350,6 +1431,7 @@
     renderTimeline(city, day);
     renderInfoPane(city);
     renderMap(city, day);
+    updateWeatherLinks();
   }
 
   function switchMobileTab(tab) {
@@ -1683,6 +1765,17 @@
       }
       const ok = await copyTextSafe(buildPartnerShareUrl(apiUrl, key));
       showToast(ok ? 'Partner share link copied!' : 'Could not copy to clipboard');
+    });
+
+    document.getElementById('copy-weather-sync-link-btn').addEventListener('click', async () => {
+      const apiUrl = safeHttpsUrl(document.getElementById('conn-api-url').value);
+      const key = document.getElementById('conn-access-key').value || '';
+      if (!apiUrl) {
+        showToast('Enter a valid https:// Apps Script URL first');
+        return;
+      }
+      const ok = await copyTextSafe(buildWeatherSheetSyncUrl(apiUrl, key));
+      showToast(ok ? 'Live Weather sync link copied!' : 'Could not copy to clipboard');
     });
 
     document.getElementById('connect-form').addEventListener('submit', async (e) => {
