@@ -7,7 +7,8 @@
   const BUNDLE_KEY_STORAGE = 'cityflow_bundle_key_v1';
   const BUNDLE_LOCAL_STORAGE = 'cityflow_bundle_local_v1';
   const BUNDLE_DONE_STORAGE = 'cityflow_bundle_done_v1';
-  const WEATHER_APP_URL = 'https://keejinyong.github.io/weather/';
+  // Sibling app on the same GitHub Pages site, resolved at runtime so no account name lives in the code
+  const WEATHER_APP_URL = new URL('../weather/', window.location.href).href;
 
   const state = {
     config: { apiUrl: '', accessKey: '' },

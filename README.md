@@ -14,5 +14,5 @@ A responsive, Wanderlog-style day-by-day travel itinerary app built for iPhone, 
 - **Interactive Route Map:** Numbered pins (`#1 Must`, default, `Cutoff`, and done states) connected by a dashed daily route polyline on Leaflet 1.9.4 with bidirectional card-to-pin focus.
 - **Apple Maps & Google Maps Buttons:** One-tap native Apple Maps (`https://maps.apple.com/...`) and Google Maps launch buttons on every stop.
 - **Add to Home Screen:** Standalone PWA shell (`manifest.webmanifest` + network-first `sw.js`) with offline itinerary caching.
-- **1-Tap Live Weather:** Syncs unlocked or Sheet-backed trip city coordinates (without credentials or passkeys) straight to the standalone [Live Weather PWA](https://keejinyong.github.io/weather/).
+- **1-Tap Live Weather:** Syncs unlocked or Sheet-backed trip city coordinates (without credentials or passkeys) straight to the standalone Live Weather PWA (the sibling `weather` app on the same GitHub Pages site).
 
