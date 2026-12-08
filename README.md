@@ -10,9 +10,13 @@ A responsive, Wanderlog-style day-by-day travel itinerary app built for iPhone, 
 
 ## Key Features
 
-- **Responsive iOS & iPadOS Layout:** Side-by-side route map + timeline on iPad and desktop (`>= 820px`), with a frosted bottom tab bar (`Plan` | `Map` | `Info`) on iPhone.
-- **Interactive Route Map:** Numbered pins (`#1 Must`, default, `Cutoff`, and done states) connected by a dashed daily route polyline on Leaflet 1.9.4 with bidirectional card-to-pin focus.
-- **Apple Maps & Google Maps Buttons:** One-tap native Apple Maps (`https://maps.apple.com/...`) and Google Maps launch buttons on every stop.
+- **Responsive iOS & iPadOS Layout:** Side-by-side timeline and sticky route map on iPad and desktop (`>= 820px`), with a floating glass tab bar (`Guide` | `Map` | `Trip`) on iPhone. Light, dark and automatic appearance.
+- **Live Day View:** On today's date the day hero shows what is on now or up next with a one-tap **Go** (Google Maps directions), and the timeline marks past, current and next stops with a "Now" line.
+- **Legs With Directions:** Every leg between stops shows its mode, duration and distance, the full route note (tap to expand long ones) and a **Directions** link to Google Maps with the right travel mode. Addresses and sub-stops link to their places.
+- **Drag to Reorder:** Hold the grip handle on a stop and drag it into place (arrow keys work too). Legs that no longer fit are re-estimated from the map pins, and the toast offers **Undo**. With Sheet sync the new order is saved as single-step moves.
+- **Interactive Route Map:** Numbered teardrop pins colored by tier, a mode-colored route line, a swipeable stop carousel on iPhone and a selected-stop dock on desktop, all kept in sync with the timeline.
+- **Apple Maps & Google Maps:** Directions, Google, Apple and On map actions on every expanded stop.
+- **Reactive Core:** `reactive.js` is a tiny signals library (signals, computed values, effects, batching). App state lives in signals and every screen region is an effect that patches only what changed, with keyed lists. Tests: `node --test tests/*.test.mjs`.
 - **Add to Home Screen:** Standalone PWA shell (`manifest.webmanifest` + network-first `sw.js`) with offline itinerary caching.
 - **Smart Add Place:** Tap `+`, type a place (for example "Patagonia SoHo store"), and the app finds it, picks the day and gap that fit best (detour minutes, opening hours, time of day, fixed `SHARP`/`Cutoff` anchors, folding into nearby walks), and fills in the stop in the same notes format as published stops. Uses OpenStreetMap by default; add your own website-restricted Google Maps key under Settings for Google rating, review count, a review snippet and photos. Places added this way stay in this browser and survive a republished bundle. Planner logic lives in `place-planner.js` (tests: `node --test tests/place-planner.test.mjs`).
 - **1-Tap Live Weather:** Syncs unlocked or Sheet-backed trip city coordinates (without credentials or passkeys) straight to the standalone Live Weather PWA (the sibling `weather` app on the same GitHub Pages site).

@@ -1,38 +1,194 @@
 (() => {
   'use strict';
 
+  /*
+   * City Flow app shell.
+   *
+   * Reactive layout: every piece of UI state is a signal in `S`, derived data
+   * is computed (cached, recomputed only when an input changes), and each
+   * region of the screen is an effect that re-renders itself when, and only
+   * when, something it reads changes. Event handlers never touch the DOM
+   * directly: they call an action, the action writes signals, and the views
+   * follow. Lists are keyed, so existing cards, pins and tiles are patched in
+   * place instead of being torn down and rebuilt.
+   */
+  const { signal, computed, effect, batch, untrack } = window.Reactive;
+
   const CONFIG_KEY = 'cityflow_config_v1';
   const CACHE_KEY = 'cityflow_cache_v1';
   const DEMO_KEY = 'cityflow_demo_v1';
   const BUNDLE_KEY_STORAGE = 'cityflow_bundle_key_v1';
   const BUNDLE_LOCAL_STORAGE = 'cityflow_bundle_local_v1';
   const BUNDLE_DONE_STORAGE = 'cityflow_bundle_done_v1';
+  const THEME_KEY = 'cityflow_theme';
+  const WIDE_QUERY = '(min-width: 820px)';
   // Sibling app on the same GitHub Pages site, resolved at runtime so no account name lives in the code
   const WEATHER_APP_URL = new URL('../weather/', window.location.href).href;
 
-  const state = {
-    config: { apiUrl: '', accessKey: '' },
-    bundleKey: '',
-    payload: null,
-    selectedCityIdx: 0,
-    selectedDayIdx: 0,
-    dayPickedByUser: false,
-    selectedFilter: 'All',
-    selectedStopKey: null,
-    expandedNotes: new Set(),
-    editingStop: null,
-    deleteArmed: false,
-    syncStatus: 'demo',
-    syncMessage: 'Demo',
-    lastSyncedAt: null,
-    map: null,
-    tileLayer: null,
-    tileErrorCount: 0,
-    tileFallbackActive: false,
-    markersLayer: null,
-    polylineLayer: null,
-    markersByKey: new Map(),
+  function readThemeChoice() {
+    try {
+      const v = localStorage.getItem(THEME_KEY);
+      return v === 'light' || v === 'dark' ? v : 'auto';
+    } catch (_err) {
+      return 'auto';
+    }
+  }
+
+  function mediaSignal(query) {
+    const mq = window.matchMedia ? window.matchMedia(query) : null;
+    const s = signal(Boolean(mq && mq.matches));
+    if (mq) {
+      const onChange = () => s.set(mq.matches);
+      if (mq.addEventListener) mq.addEventListener('change', onChange);
+      else if (mq.addListener) mq.addListener(onChange);
+    }
+    return s;
+  }
+
+  function minuteNow() {
+    const d = new Date();
+    d.setSeconds(0, 0);
+    return d;
+  }
+
+  /* ---------- Store ---------- */
+  const S = {
+    config: signal({ apiUrl: '', accessKey: '' }, {
+      equals: (a, b) => a.apiUrl === b.apiUrl && a.accessKey === b.accessKey,
+    }),
+    bundleKey: signal(''),
+    // Payload objects are sometimes edited in place, so every set notifies.
+    payload: signal(null, { equals: false }),
+    cityIdx: signal(0),
+    dayIdx: signal(0),
+    filter: signal('All'),
+    selectedKey: signal(null),
+    expanded: signal(new Set(), { equals: false }),
+    sync: signal({ status: 'demo', label: 'Demo' }, {
+      equals: (a, b) => a.status === b.status && a.label === b.label,
+    }),
+    lastSyncedAt: signal(null),
+    tab: signal('plan'),
+    wide: mediaSignal(WIDE_QUERY),
+    systemDark: mediaSignal('(prefers-color-scheme: dark)'),
+    reducedMotion: mediaSignal('(prefers-reduced-motion: reduce)'),
+    theme: signal(readThemeChoice()),
+    now: signal(minuteNow(), { equals: (a, b) => a.getTime() === b.getTime() }),
+    modal: signal(null),
+    cityMenuOpen: signal(false),
+    toast: signal(null),
+    mapReady: signal(false),
+    mapFocus: signal(null),
+    markersVersion: signal(0),
   };
+  let dayPickedByUser = false;
+  let selectSource = '';
+
+  /* ---------- Tiny DOM helpers ---------- */
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const $ = (id) => document.getElementById(id);
+
+  function h(tag, props, ...children) {
+    const node = document.createElement(tag);
+    if (props) {
+      Object.keys(props).forEach((k) => {
+        const v = props[k];
+        if (v === null || v === undefined || v === false) return;
+        if (k === 'class') node.className = v;
+        else if (k === 'text') node.textContent = String(v);
+        else if (k === 'dataset') Object.assign(node.dataset, v);
+        else if (k === 'style') node.style.cssText = v;
+        else if (k === 'value') node.value = v;
+        else if (k.slice(0, 2) === 'on' && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
+        else node.setAttribute(k, v === true ? '' : String(v));
+      });
+    }
+    children.flat().forEach((c) => {
+      if (c === null || c === undefined || c === false || c === '') return;
+      node.append(c instanceof window.Node ? c : String(c));
+    });
+    return node;
+  }
+
+  function icon(name, cls) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', 'i' + (cls ? ' ' + cls : ''));
+    svg.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS(SVG_NS, 'use');
+    use.setAttribute('href', '#i-' + name);
+    svg.appendChild(use);
+    return svg;
+  }
+
+  // replaceChildren that skips null/false/'' children (h() does the same).
+  function fill(node, ...children) {
+    node.replaceChildren(...children.flat().filter((c) => c !== null && c !== undefined && c !== false && c !== ''));
+  }
+
+  function setText(node, text) {
+    const t = text === null || text === undefined ? '' : String(text);
+    if (node && node.textContent !== t) node.textContent = t;
+  }
+
+  function setHidden(node, hidden) {
+    if (node && node.hidden !== Boolean(hidden)) node.hidden = Boolean(hidden);
+  }
+
+  function setAttr(node, name, value) {
+    if (!node) return;
+    if (value === null || value === undefined || value === false) {
+      if (node.hasAttribute(name)) node.removeAttribute(name);
+    } else {
+      const v = value === true ? '' : String(value);
+      if (node.getAttribute(name) !== v) node.setAttribute(name, v);
+    }
+  }
+
+  function externalLink(cls, href, children) {
+    return h('a', { class: cls, href, target: '_blank', rel: 'noopener noreferrer' }, children);
+  }
+
+  /**
+   * Keyed list reconciliation: reuse the node for every key that is still
+   * present, create nodes for new keys, drop the rest, and fix the order with
+   * the fewest moves. `create(item, key)` returns { node, ... }; `update(rec,
+   * item, isNew)` patches it.
+   */
+  function reconcile(parent, items, keyOf, create, update) {
+    const prev = parent._keyed || new Map();
+    const next = new Map();
+    const ordered = [];
+    items.forEach((item, index) => {
+      const key = keyOf(item);
+      if (next.has(key)) return;
+      let rec = prev.get(key);
+      const isNew = !rec;
+      if (isNew) rec = create(item, key, index);
+      next.set(key, rec);
+      ordered.push(rec);
+      update(rec, item, isNew, index);
+    });
+    prev.forEach((rec, key) => {
+      if (!next.has(key)) {
+        rec.node.remove();
+        if (rec.dispose) rec.dispose();
+      }
+    });
+    let cursor = parent.firstChild;
+    ordered.forEach((rec) => {
+      if (rec.node === cursor) cursor = cursor.nextSibling;
+      else parent.insertBefore(rec.node, cursor);
+    });
+    parent._keyed = next;
+    return next;
+  }
+
+  function markEntering(node, index) {
+    if (S.reducedMotion.peek()) return;
+    node.style.setProperty('--enter-delay', `${Math.min(index || 0, 10) * 32}ms`);
+    node.classList.add('is-entering');
+    node.addEventListener('animationend', () => node.classList.remove('is-entering'), { once: true });
+  }
 
   const MONTH_INDEX = {
     jan: 0, january: 0,
@@ -327,18 +483,58 @@
     return { subStops: [], remainder: notes };
   }
 
+  const TRAVEL_MODE = { walk: 'walking', train: 'transit', car: 'driving' };
+
+  function placeQuery(stop, cityName) {
+    const name = String((stop && stop.name) || '').split(':')[0].trim();
+    return [name, cityName ? cityLabel(cityName) : ''].filter(Boolean).join(', ');
+  }
+
+  function routeEnd(stop, cityName) {
+    if (!stop) return '';
+    return hasCoords(stop) ? `${stop.lat},${stop.lng}` : placeQuery(stop, cityName);
+  }
+
+  // Google Maps directions between two stops. Coordinates when we have them,
+  // otherwise name and city, so a link always exists. No origin means
+  // "from where I am now"; no leg text lets Google pick the mode.
   function buildGoogleDirectionsUrl(originStop, destStop, cityName, transitText) {
-    const hasOrigin = originStop && typeof originStop.lat === 'number' && typeof originStop.lng === 'number';
-    const hasDest = destStop && typeof destStop.lat === 'number' && typeof destStop.lng === 'number';
-    if (!hasOrigin || !hasDest) return '';
-    const isWalk = /\bwalk\b/i.test(String(transitText || '')) && !/\b(train|subway|exp|lirr|airtrain|uber|bus|ferry)\b/i.test(String(transitText || ''));
-    const mode = isWalk ? 'walking' : 'transit';
-    return (
-      'https://www.google.com/maps/dir/?api=1' +
-      `&origin=${encodeURIComponent(`${originStop.lat},${originStop.lng}`)}` +
-      `&destination=${encodeURIComponent(`${destStop.lat},${destStop.lng}`)}` +
-      `&travelmode=${mode}`
-    );
+    const dest = routeEnd(destStop, cityName);
+    if (!dest) return '';
+    const origin = routeEnd(originStop, cityName);
+    return 'https://www.google.com/maps/dir/?api=1' +
+      (origin ? `&origin=${encodeURIComponent(origin)}` : '') +
+      `&destination=${encodeURIComponent(dest)}` +
+      (transitText ? `&travelmode=${TRAVEL_MODE[hopMode(transitText)] || 'transit'}` : '');
+  }
+
+  function placeUrl(stop, cityName) {
+    return safeHttpsUrl(stop && stop.mapsUrl) || buildGoogleMapsUrl(stop ? stop.name : '', cityName);
+  }
+
+  function distanceMeters(a, b) {
+    if (!hasCoords(a) || !hasCoords(b)) return null;
+    const rad = Math.PI / 180;
+    const dLat = (b.lat - a.lat) * rad;
+    const dLng = (b.lng - a.lng) * rad;
+    const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+    return 2 * 6371000 * Math.asin(Math.sqrt(x));
+  }
+
+  // Streets run about a third longer than the straight line between two pins.
+  function formatDistance(m) {
+    if (m === null || !Number.isFinite(m)) return '';
+    const street = m * 1.3;
+    if (street < 950) return `${Math.max(50, Math.round(street / 50) * 50)} m`;
+    return `${(street / 1000).toFixed(street < 9500 ? 1 : 0)} km`;
+  }
+
+  function estimateLeg(a, b) {
+    const m = distanceMeters(a, b);
+    if (m === null) return '';
+    const street = m * 1.3;
+    if (street <= 1800) return `About ${Math.max(2, Math.round(street / 80))} min walk`;
+    return `About ${Math.max(10, Math.round(street / 300) + 8)} min by metro or bus`;
   }
 
   function parseStructuredPlaceDetails(stop, cityName) {
@@ -500,7 +696,7 @@
         });
       }
     });
-    if (!times.length) return `${stops.length} stop${stops.length === 1 ? '' : 's'}`;
+    if (!times.length) return plural(stops.length, 'stop');
     times.sort((a, b) => a.m - b.m);
     const first = times[0].t;
     const last = times[times.length - 1].t;
@@ -592,10 +788,12 @@
 
     const controls = el('div', 'photo-gallery-controls');
     const counter = el('span', 'photo-counter', `1 / ${livePhotos.length}`);
-    const prevBtn = el('button', 'photo-nav-btn', '‹');
+    const prevBtn = el('button', 'photo-nav-btn');
+    prevBtn.appendChild(icon('chevron-left'));
     prevBtn.type = 'button';
     prevBtn.setAttribute('aria-label', 'Previous photo');
-    const nextBtn = el('button', 'photo-nav-btn', '›');
+    const nextBtn = el('button', 'photo-nav-btn');
+    nextBtn.appendChild(icon('chevron-right'));
     nextBtn.type = 'button';
     nextBtn.setAttribute('aria-label', 'Next photo');
 
@@ -780,8 +978,8 @@
       cities: [
         {
           name: city,
-          dateRange: 'Sample 2-Day Route (Tap Gear Icon to Connect Sheet)',
-          alert: 'Demo itinerary in localStorage: toggle checkboxes, reorder stops, edit details, or connect your private Google Sheet.',
+          dateRange: 'Sample 2-day route',
+          alert: 'This is a sample trip saved in your browser. Open your magic link, or unlock your private trip in Settings, to see the real plan.',
           days: [
             {
               label: 'Day 1: Asakusa & Ueno',
@@ -925,17 +1123,6 @@
     }
   }
 
-  let toastTimer = null;
-  function showToast(msg) {
-    const toast = document.getElementById('toast');
-    toast.textContent = msg;
-    toast.classList.remove('hidden');
-    if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
-      toast.classList.add('hidden');
-    }, 3400);
-  }
-
   function stopKey(cityName, dayLabel, stop) {
     return `${cityName}::${dayLabel}::${stop.row}::${stop.name}`;
   }
@@ -957,7 +1144,7 @@
         const parsed = JSON.parse(raw);
         const safeApi = safeHttpsUrl(parsed.apiUrl || '');
         if (safeApi) {
-          state.config = { apiUrl: safeApi, accessKey: String(parsed.accessKey || '') };
+          S.config.set({ apiUrl: safeApi, accessKey: String(parsed.accessKey || '') });
         }
       }
     } catch (_err) {
@@ -966,9 +1153,9 @@
   }
 
   function saveStoredConfig(apiUrl, accessKey) {
-    state.config = { apiUrl, accessKey };
+    S.config.set({ apiUrl, accessKey });
     if (apiUrl) {
-      localStorage.setItem(CONFIG_KEY, JSON.stringify(state.config));
+      localStorage.setItem(CONFIG_KEY, JSON.stringify(S.config.peek()));
     } else {
       localStorage.removeItem(CONFIG_KEY);
     }
@@ -1005,15 +1192,15 @@
   function loadStoredBundleKey() {
     try {
       const k = (localStorage.getItem(BUNDLE_KEY_STORAGE) || '').trim();
-      state.bundleKey = k && isValidBundleKey(k) ? k : '';
+      S.bundleKey.set(k && isValidBundleKey(k) ? k : '');
     } catch (_err) {
-      state.bundleKey = '';
+      S.bundleKey.set('');
     }
   }
 
   function saveStoredBundleKey(key) {
     const cleaned = String(key || '').trim();
-    state.bundleKey = cleaned;
+    S.bundleKey.set(cleaned);
     if (cleaned) {
       localStorage.setItem(BUNDLE_KEY_STORAGE, cleaned);
     } else {
@@ -1201,13 +1388,15 @@
   }
 
   function buildWeatherCitiesUrl() {
-    if (!state.payload || state.payload.isDemo || !Array.isArray(state.payload.cities)) {
+    const payload = S.payload();
+    const cityIdx = S.cityIdx();
+    if (!payload || payload.isDemo || !Array.isArray(payload.cities)) {
       return WEATHER_APP_URL;
     }
     const entries = [];
     const seen = new Set();
 
-    state.payload.cities.forEach((c) => {
+    payload.cities.forEach((c) => {
       const name = cleanWeatherToken(String(c?.name || '').replace(/\s*\(Sample\)\s*$/i, ''), 60);
       if (!name) return;
       const lats = [];
@@ -1230,8 +1419,8 @@
       entries.push(dr ? `${name}~${lat}~${lng}~~${dr}` : `${name}~${lat}~${lng}~`);
     });
 
-    if (Array.isArray(state.payload.tripStops)) {
-      state.payload.tripStops.forEach((s) => {
+    if (Array.isArray(payload.tripStops)) {
+      payload.tripStops.forEach((s) => {
         const name = cleanWeatherToken(s?.name || s?.city || '', 60);
         const lat = Number(s?.lat);
         const lon = Number(s?.lon ?? s?.lng);
@@ -1248,7 +1437,7 @@
     }
     const params = new URLSearchParams();
     params.set('c', entries.slice(0, 30).join('|'));
-    const activeIdx = Math.max(0, Math.min(state.selectedCityIdx, entries.length - 1));
+    const activeIdx = Math.max(0, Math.min(cityIdx, entries.length - 1));
     params.set('a', String(activeIdx));
     params.set('from', 'cityflow');
     return `${WEATHER_APP_URL}?${params.toString()}`;
@@ -1256,14 +1445,6 @@
 
   function buildWeatherSheetSyncUrl(apiUrl, accessKey) {
     return `${WEATHER_APP_URL}#api=${encodeURIComponent(apiUrl)}&k=${encodeURIComponent(accessKey || '')}`;
-  }
-
-  function updateWeatherLinks() {
-    const href = buildWeatherCitiesUrl();
-    const hLink = document.getElementById('weather-header-link');
-    const iLink = document.getElementById('weather-info-link');
-    if (hLink) hLink.href = href;
-    if (iLink) iLink.href = href;
   }
 
   function saveDemoPayload(payload) {
@@ -1304,26 +1485,6 @@
     }
   }
 
-  function setSyncIndicator(status, label) {
-    state.syncStatus = status;
-    state.syncMessage = label;
-    const dot = document.getElementById('sync-dot');
-    const labelEl = document.getElementById('sync-label');
-    const badge = document.getElementById('mode-badge');
-    dot.className = 'sync-dot ' + status;
-    labelEl.textContent = label;
-    if (state.config.apiUrl) {
-      badge.textContent = 'Live Sheet';
-      badge.className = 'mode-badge live';
-    } else if (state.bundleKey) {
-      badge.textContent = 'Private';
-      badge.className = 'mode-badge live';
-    } else {
-      badge.textContent = 'Demo';
-      badge.className = 'mode-badge';
-    }
-  }
-
   function buildApiGetUrl(apiUrl, accessKey) {
     const url = new URL(apiUrl);
     url.searchParams.set('api', '1');
@@ -1332,23 +1493,26 @@
   }
 
   function setPayloadWithSchedule(payload, preserveStopOrder) {
-    state.payload = normalizePayloadSchedule(payload, preserveStopOrder);
-    if (!state.dayPickedByUser) {
-      const city = currentCity();
-      state.selectedDayIdx = pickDefaultDayIndex(city);
-    }
+    const normalized = normalizePayloadSchedule(payload, preserveStopOrder);
+    batch(() => {
+      S.payload.set(normalized);
+      if (!dayPickedByUser) {
+        const list = (normalized && normalized.cities) || [];
+        S.dayIdx.set(pickDefaultDayIndex(list[S.cityIdx.peek()] || list[0]));
+      }
+    });
   }
 
+
   async function fetchLivePayload(quiet) {
-    if (!state.config.apiUrl) {
+    if (!S.config.peek().apiUrl) {
       setPayloadWithSchedule(loadDemoPayload(), false);
       setSyncIndicator('demo', 'Demo');
-      render();
       return;
     }
     setSyncIndicator('busy', 'Syncing...');
     try {
-      const resp = await fetch(buildApiGetUrl(state.config.apiUrl, state.config.accessKey), {
+      const resp = await fetch(buildApiGetUrl(S.config.peek().apiUrl, S.config.peek().accessKey), {
         method: 'GET',
         redirect: 'follow',
       });
@@ -1360,33 +1524,30 @@
         throw new Error((data && data.error) || 'Invalid response from Sheet');
       }
       setPayloadWithSchedule(data, false);
-      state.lastSyncedAt = new Date();
-      saveLiveCache(state.payload);
+      S.lastSyncedAt.set(new Date());
+      saveLiveCache(S.payload.peek());
       setSyncIndicator('ok', 'Synced');
       if (!quiet) showToast('Synced from Google Sheet');
-      render();
     } catch (err) {
       const cached = loadLiveCache();
-      if (cached && cached.payload && !state.payload) {
+      if (cached && cached.payload && !S.payload.peek()) {
         setPayloadWithSchedule(cached.payload, false);
         setSyncIndicator('err', 'Offline (cached)');
         showToast('Offline: showing cached itinerary');
-      } else if (state.payload) {
+      } else if (S.payload.peek()) {
         setSyncIndicator('err', 'Offline');
         showToast(`Sync failed: ${err.message || err}`);
       } else {
         setSyncIndicator('err', 'Sync error');
         showToast(`Could not load Sheet: ${err.message || err}`);
       }
-      render();
     }
   }
 
   async function fetchEncryptedBundle(quiet) {
-    if (!state.bundleKey) {
+    if (!S.bundleKey.peek()) {
       setPayloadWithSchedule(loadDemoPayload(), false);
       setSyncIndicator('demo', 'Demo');
-      render();
       return;
     }
     setSyncIndicator('busy', 'Unlocking...');
@@ -1399,7 +1560,7 @@
       if (!enc || enc.alg !== 'AES-GCM' || !enc.iv || !enc.ct) {
         throw new Error('Encrypted bundle not published yet');
       }
-      const decrypted = await decryptBundle(enc, state.bundleKey);
+      const decrypted = await decryptBundle(enc, S.bundleKey.peek());
       if (!decrypted || !Array.isArray(decrypted.cities)) {
         throw new Error('Decrypted bundle has invalid structure');
       }
@@ -1418,12 +1579,11 @@
         }
       }
       setPayloadWithSchedule(activePayload, false);
-      state.lastSyncedAt = new Date();
+      S.lastSyncedAt.set(new Date());
       setSyncIndicator('ok', 'Unlocked');
       if (!quiet && !(localSaved && localSaved.baseUpdatedAt !== serverUpdated)) {
         showToast('Private trip unlocked');
       }
-      render();
     } catch (err) {
       const localSaved = loadBundleLocal();
       const errName = err && err.name ? String(err.name) : '';
@@ -1438,17 +1598,15 @@
         setPayloadWithSchedule(localSaved.payload, false);
         setSyncIndicator('err', 'Offline');
         if (!quiet) showToast('Offline: showing saved private itinerary');
-        render();
         return;
       }
       setSyncIndicator('err', 'Load error');
       showToast(`Could not load private bundle: ${errMsg}`);
-      render();
     }
   }
 
   function applyLocalMutation(payload, body) {
-    const city = payload.cities.find((c) => c.name === body.city) || payload.cities[state.selectedCityIdx];
+    const city = payload.cities.find((c) => c.name === body.city) || payload.cities[S.cityIdx.peek()];
     if (!city) throw new Error('City not found');
 
     if (body.action === 'toggle') {
@@ -1572,6 +1730,20 @@
           break;
         }
       }
+    } else if (body.action === 'reorder') {
+      const day = city.days.find((d) => d.label === body.day) || city.days.find((d) => d.stops.some((st) => st.row === body.row));
+      if (day) {
+        const idx = day.stops.findIndex((st) => st.row === body.row);
+        if (idx >= 0) {
+          const [moved] = day.stops.splice(idx, 1);
+          const to = Math.max(0, Math.min(day.stops.length, Number(body.toIndex) || 0));
+          day.stops.splice(to, 0, moved);
+        }
+        Object.keys(body.transit || {}).forEach((row) => {
+          const target = day.stops.find((st) => String(st.row) === row);
+          if (target) target.transitNext = body.transit[row];
+        });
+      }
     } else if (body.action === 'delete') {
       for (const day of city.days) {
         day.stops = day.stops.filter((s) => s.row !== body.row);
@@ -1584,60 +1756,59 @@
     const payload = applyLocalMutation(loadDemoPayload(), body);
     payload.updatedAt = new Date().toISOString();
     saveDemoPayload(payload);
-    state.payload = payload;
+    S.payload.set(payload);
     setSyncIndicator('demo', 'Demo');
-    render();
     return { ok: true, payload };
   }
 
   function mutateEncryptedLocal(body) {
     const saved = loadBundleLocal();
     const baseUpdatedAt = saved ? saved.baseUpdatedAt : '';
-    const working = (saved && saved.payload) || state.payload;
+    const working = (saved && saved.payload) || S.payload.peek();
     if (!working) throw new Error('No unlocked itinerary loaded');
     const payload = applyLocalMutation(working, body);
     if (body.action === 'toggle') {
       syncDoneMapFromPayload(payload);
     }
     saveBundleLocal(baseUpdatedAt, payload);
-    state.payload = payload;
+    S.payload.set(payload);
     setSyncIndicator('ok', 'Unlocked');
-    render();
     return { ok: true, payload };
   }
 
+  async function sheetRequest(body) {
+    const resp = await fetch(S.config.peek().apiUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(Object.assign({}, body, { k: S.config.peek().accessKey })),
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const res = await resp.json();
+    if (res && res.conflict && res.payload) return res;
+    if (!res || !res.ok) throw new Error((res && res.error) || 'Update failed');
+    return res;
+  }
+
+  function applySheetResult(res) {
+    if (res && res.payload) {
+      S.payload.set(res.payload);
+      saveLiveCache(res.payload);
+    }
+    setSyncIndicator('ok', 'Synced');
+    if (res && res.conflict) {
+      showToast('Refreshed: Sheet had a newer change');
+      return;
+    }
+    S.lastSyncedAt.set(new Date());
+  }
+
   async function postMutation(body) {
-    if (state.config.apiUrl) {
+    if (S.config.peek().apiUrl) {
       setSyncIndicator('busy', 'Saving...');
       try {
-        const resp = await fetch(state.config.apiUrl, {
-          method: 'POST',
-          redirect: 'follow',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify(Object.assign({}, body, { k: state.config.accessKey })),
-        });
-        if (!resp.ok) {
-          throw new Error(`HTTP ${resp.status}`);
-        }
-        const res = await resp.json();
-        if (res && res.conflict && res.payload) {
-          state.payload = res.payload;
-          saveLiveCache(res.payload);
-          setSyncIndicator('ok', 'Synced');
-          render();
-          showToast('Refreshed: Sheet had a newer change');
-          return res;
-        }
-        if (!res || !res.ok) {
-          throw new Error((res && res.error) || 'Update failed');
-        }
-        if (res.payload) {
-          state.payload = res.payload;
-          saveLiveCache(res.payload);
-        }
-        state.lastSyncedAt = new Date();
-        setSyncIndicator('ok', 'Synced');
-        render();
+        const res = await sheetRequest(body);
+        applySheetResult(res);
         return res;
       } catch (err) {
         setSyncIndicator('err', 'Save error');
@@ -1645,928 +1816,1761 @@
         throw err;
       }
     }
-    if (state.bundleKey) {
+    if (S.bundleKey.peek()) {
       return mutateEncryptedLocal(body);
     }
     return mutateDemo(body);
   }
 
-  function currentCity() {
-    const cities = (state.payload && state.payload.cities) || [];
-    if (!cities.length) return null;
-    if (state.selectedCityIdx >= cities.length) state.selectedCityIdx = 0;
-    return cities[state.selectedCityIdx];
+  // Local copies take the exact new position in one step. The Sheet script
+  // only knows single-step moves, so show the new order at once and replay it.
+  async function persistReorder(body, from, to) {
+    if (!S.config.peek().apiUrl) return postMutation(body);
+    applyLocalMutation(S.payload.peek(), Object.assign({}, body, { transit: {} }));
+    S.payload.set(S.payload.peek());
+    setSyncIndicator('busy', 'Saving...');
+    try {
+      let res = null;
+      const direction = to > from ? 'down' : 'up';
+      for (let i = 0; i < Math.abs(to - from); i += 1) {
+        res = await sheetRequest({ action: 'move', city: body.city, row: body.row, expectedName: body.expectedName, direction });
+        if (res.conflict) break;
+      }
+      applySheetResult(res);
+      return res;
+    } catch (err) {
+      setSyncIndicator('err', 'Save error');
+      showToast(`Could not save: ${err.message || err}`);
+      throw err;
+    }
   }
 
-  function currentDay(city) {
-    if (!city || !Array.isArray(city.days) || !city.days.length) return null;
-    if (state.selectedDayIdx >= city.days.length) state.selectedDayIdx = 0;
-    return city.days[state.selectedDayIdx];
+  // A leg written for the old neighbour no longer fits after a move. Estimate
+  // the changed legs from the pins (or clear them) and keep the originals so
+  // Undo can restore them.
+  function reorderTransit(stops, from, to, before) {
+    const next = stops.slice();
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    const out = {};
+    next.forEach((st, i) => {
+      const oldNext = stops[stops.indexOf(st) + 1] || null;
+      const newNext = next[i + 1] || null;
+      if (oldNext === newNext) return;
+      before[st.row] = st.transitNext || '';
+      out[st.row] = newNext ? estimateLeg(st, newNext) : '';
+    });
+    return out;
   }
 
-  function filteredStops(day) {
-    if (!day || !Array.isArray(day.stops)) return [];
-    const f = state.selectedFilter;
-    if (f === 'All') return day.stops;
-    if (f === 'Must-See' || f === '#1 Must') return day.stops.filter((s) => s.tier === '#1 Must');
-    return day.stops.filter((s) => (s.tag || '').toLowerCase() === f.toLowerCase());
+  /* =====================================================================
+   * Derived state (computed)
+   * ===================================================================== */
+
+  // Payload-shaped values are edited in place, so they always propagate.
+  const ALWAYS = { equals: false };
+  const sameList = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+  const cities = computed(() => {
+    const p = S.payload();
+    return p && Array.isArray(p.cities) ? p.cities : [];
+  }, ALWAYS);
+
+  const activeCityIdx = computed(() => {
+    const n = cities().length;
+    const i = S.cityIdx();
+    return i < n ? i : 0;
+  });
+
+  const city = computed(() => cities()[activeCityIdx()] || null, ALWAYS);
+
+  const activeDayIdx = computed(() => {
+    const c = city();
+    const n = c && Array.isArray(c.days) ? c.days.length : 0;
+    const i = S.dayIdx();
+    return i < n ? i : 0;
+  });
+
+  const day = computed(() => {
+    const c = city();
+    return c && Array.isArray(c.days) && c.days.length ? c.days[activeDayIdx()] : null;
+  }, ALWAYS);
+
+  const dayStops = computed(() => {
+    const d = day();
+    return d && Array.isArray(d.stops) ? d.stops : [];
+  }, ALWAYS);
+
+  const chips = computed(() => {
+    const tags = [];
+    dayStops().forEach((s) => {
+      if (s.tag && !tags.includes(s.tag)) tags.push(s.tag);
+    });
+    return ['All', 'Must-See', ...tags];
+  }, { equals: sameList });
+
+  const activeFilter = computed(() => (chips().includes(S.filter()) ? S.filter() : 'All'));
+
+  const shownStops = computed(() => {
+    const stops = dayStops();
+    const f = activeFilter();
+    if (f === 'All') return stops;
+    if (f === 'Must-See') return stops.filter((s) => s.tier === '#1 Must');
+    return stops.filter((s) => (s.tag || '').toLowerCase() === f.toLowerCase());
+  }, ALWAYS);
+
+  const mode = computed(() => (S.config().apiUrl ? 'sheet' : S.bundleKey() ? 'bundle' : 'demo'));
+
+  const isDark = computed(() => S.theme() === 'dark' || (S.theme() === 'auto' && S.systemDark()));
+
+  const today = computed(() => {
+    const n = S.now();
+    return { month: n.getMonth(), day: n.getDate() };
+  }, { equals: (a, b) => a.month === b.month && a.day === b.day });
+
+  function labelIsToday(label, t) {
+    const parsed = parseDayDate(label);
+    return Boolean(parsed && parsed.month === t.month && parsed.day === t.day);
+  }
+
+  function keyFor(stop) {
+    const c = city.peek();
+    const d = day.peek();
+    return stopKey(c ? c.name : '', d ? d.label : '', stop);
+  }
+
+  function hasCoords(stop) {
+    return typeof stop.lat === 'number' && typeof stop.lng === 'number' && Number.isFinite(stop.lat) && Number.isFinite(stop.lng);
+  }
+
+  // Start and end minutes for a stop: explicit "09:00-10:30" range, else up to
+  // the next stop (max 2h), else one hour.
+  function stopWindow(stops, i) {
+    const s = stops[i];
+    const start = parseStartMinutes(s.time);
+    if (!Number.isFinite(start)) return null;
+    const m = String(s.time || '').match(/\d{1,2}:\d{2}\s*(?:am|pm)?\s*[-–]\s*(\d{1,2}:\d{2}\s*(?:am|pm)?)/i);
+    let end = m ? parseStartMinutes(m[1]) : NaN;
+    if (Number.isFinite(end) && end <= start) end += 24 * 60;
+    if (!Number.isFinite(end)) {
+      const later = stops.slice(i + 1).map((x) => parseStartMinutes(x.time)).find((v) => Number.isFinite(v) && v > start);
+      end = later ? Math.min(later, start + 120) : start + 60;
+    }
+    return { start, end };
+  }
+
+  // Where "now" falls in today's plan. Null unless the open day is today.
+  const live = computed(() => {
+    const c = city();
+    const d = day();
+    if (!c || !d || !labelIsToday(d.label, today())) return null;
+    const now = S.now();
+    const mins = now.getHours() * 60 + now.getMinutes();
+    const stops = d.stops || [];
+    const status = new Map();
+    let current = null;
+    let next = null;
+    stops.forEach((s, i) => {
+      const w = stopWindow(stops, i);
+      if (!w) return;
+      const k = stopKey(c.name, d.label, s);
+      if (w.end <= mins) status.set(k, 'past');
+      else if (w.start <= mins) {
+        status.set(k, 'now');
+        if (!current) current = { stop: s, key: k, w };
+      } else if (!next) {
+        next = { stop: s, key: k, w };
+        status.set(k, 'next');
+      }
+    });
+    return { mins, status, current, next, done: !current && !next && status.size > 0 };
+  }, ALWAYS);
+
+  const detailCache = new WeakMap();
+  function detailsFor(stop, cityName) {
+    const hit = detailCache.get(stop);
+    if (hit && hit.notes === stop.fullNotes && hit.tier === stop.tier && hit.city === cityName) return hit.value;
+    const value = parseStructuredPlaceDetails(stop, cityName);
+    detailCache.set(stop, { notes: stop.fullNotes, tier: stop.tier, city: cityName, value });
+    return value;
+  }
+
+  /* =====================================================================
+   * Presentation helpers
+   * ===================================================================== */
+
+  const WEEKDAY_RE = /\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\b/i;
+  const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  function dayParts(label, index) {
+    const raw = String(label || '').trim();
+    let { shortLabel, subtitle } = splitDayLabel(raw);
+    if (!subtitle) {
+      const colon = raw.match(/^([^:]{1,24}):\s*(.+)$/);
+      if (colon) {
+        shortLabel = colon[1].trim();
+        subtitle = colon[2].trim();
+      }
+    }
+    const date = parseDayDate(raw);
+    const wd = raw.match(WEEKDAY_RE);
+    return {
+      shortLabel,
+      subtitle,
+      weekday: wd ? wd[1].slice(0, 3) : date ? '' : 'Day',
+      dateNum: date ? String(date.day) : String(index + 1),
+      month: date ? MONTH_SHORT[date.month] : '',
+    };
+  }
+
+  const TAG_ICONS = {
+    art: 'palette', design: 'palette', coffee: 'coffee', food: 'utensils', boutiques: 'bag', shops: 'bag',
+    festive: 'tree', transit: 'train', drink: 'wine', base: 'bed', logistics: 'clock', skip: 'ban',
+    culture: 'landmark', museum: 'landmark', walk: 'walk', views: 'eye',
+  };
+  function tagIcon(tag) {
+    return TAG_ICONS[String(tag || '').toLowerCase()] || 'pin';
+  }
+  function tagTone(tag) {
+    const t = String(tag || '').toLowerCase();
+    return TAG_ICONS[t] ? t : 'other';
   }
 
   function tierClass(tier) {
     if (tier === '#1 Must') return 'must';
-    if (tier === '#2 Top' || tier === '#2 High') return 'high';
+    if (tier === '#2 Top' || tier === '#2 High') return 'top';
     if (tier === 'Cutoff') return 'cutoff';
     if (tier === 'Logistics') return 'logistics';
     return 'flex';
   }
 
-  function renderTopBar(cities, city) {
-    const brandTitle = document.getElementById('brand-title');
-    if (brandTitle) {
-      brandTitle.textContent = cities.length === 1 && city ? city.name : 'City Flow';
-    }
-
-    const cityPills = document.getElementById('city-pills');
-    clearNode(cityPills);
-    if (cities.length > 1) {
-      cityPills.classList.remove('hidden');
-      cities.forEach((c, idx) => {
-        const btn = el('button', 'city-pill' + (idx === state.selectedCityIdx ? ' active' : ''), c.name);
-        btn.type = 'button';
-        btn.setAttribute('role', 'tab');
-        btn.setAttribute('aria-selected', String(idx === state.selectedCityIdx));
-        btn.addEventListener('click', () => {
-          state.selectedCityIdx = idx;
-          state.dayPickedByUser = false;
-          state.selectedDayIdx = pickDefaultDayIndex(c);
-          state.selectedFilter = 'All';
-          state.selectedStopKey = null;
-          render();
-        });
-        cityPills.appendChild(btn);
-      });
-    } else {
-      cityPills.classList.add('hidden');
-    }
-
-    const alertDetails = document.getElementById('city-alert-details');
-    const alertPreview = document.getElementById('city-alert-preview');
-    const alertEl = document.getElementById('city-alert');
-    if (city && city.alert) {
-      alertEl.textContent = city.alert;
-      if (alertPreview) {
-        alertPreview.textContent = city.alert.split('.')[0];
-      }
-      if (alertDetails) alertDetails.classList.remove('hidden');
-    } else {
-      alertEl.textContent = '';
-      if (alertPreview) alertPreview.textContent = '';
-      if (alertDetails) alertDetails.classList.add('hidden');
-    }
-
-    const dayPills = document.getElementById('day-pills');
-    clearNode(dayPills);
-    const days = (city && city.days) || [];
-    days.forEach((d, idx) => {
-      const { shortLabel } = splitDayLabel(d.label);
-      const isToday = isDayToday(d.label);
-      const pillLabel = isToday ? `${shortLabel} · Today` : shortLabel;
-      const btn = el(
-        'button',
-        'day-pill' + (idx === state.selectedDayIdx ? ' active' : '') + (isToday ? ' today-pill' : ''),
-        pillLabel
-      );
-      btn.type = 'button';
-      btn.setAttribute('role', 'tab');
-      btn.setAttribute('aria-selected', String(idx === state.selectedDayIdx));
-      btn.title = d.label;
-      btn.addEventListener('click', () => {
-        state.selectedDayIdx = idx;
-        state.dayPickedByUser = true;
-        state.selectedFilter = 'All';
-        state.selectedStopKey = null;
-        render();
-      });
-      dayPills.appendChild(btn);
-    });
-
-    const day = currentDay(city);
-    const stops = (day && day.stops) || [];
-    const tagSet = new Set();
-    stops.forEach((s) => {
-      if (s.tag) tagSet.add(s.tag);
-    });
-    const chips = ['All', 'Must-See', ...Array.from(tagSet)];
-    if (!chips.includes(state.selectedFilter)) {
-      state.selectedFilter = 'All';
-    }
-    const filterEl = document.getElementById('filter-chips');
-    clearNode(filterEl);
-    chips.forEach((chip) => {
-      const btn = el('button', 'filter-chip' + (state.selectedFilter === chip ? ' active' : ''), chip);
-      btn.type = 'button';
-      btn.addEventListener('click', () => {
-        state.selectedFilter = chip;
-        render();
-      });
-      filterEl.appendChild(btn);
-    });
-
-    document.getElementById('progress-text').textContent = dayTimeSpan(stops);
+  function timeParts(raw) {
+    const s = String(raw || '').trim();
+    const m = s.match(/(\d{1,2}:\d{2}\s*(?:am|pm)?)(?:\s*[-–]\s*(\d{1,2}:\d{2}\s*(?:am|pm)?))?/i);
+    if (!m) return { start: s || 'Flex', end: '', extra: '' };
+    const extra = s.replace(m[0], '').replace(/^[\s,·-]+|[\s,·-]+$/g, '');
+    return { start: m[1].replace(/\s+/g, ''), end: m[2] ? m[2].replace(/\s+/g, '') : '', extra };
   }
 
-  function renderTimeline(city, day) {
-    const titleEl = document.getElementById('day-title');
-    const metaEl = document.getElementById('day-meta');
-    const sortBtn = document.getElementById('sort-time-btn');
-    const listEl = document.getElementById('stops-list');
-    const emptyEl = document.getElementById('empty-state');
-    clearNode(listEl);
+  function hopMode(text) {
+    const t = String(text || '');
+    if (/\b(uber|lyft|cab|taxi|car|drive|driver)\b/i.test(t)) return 'car';
+    if (/\bwalk/i.test(t) && !/\b(train|subway|line|exp|lirr|bus|ferry|metro|tram|airtrain)\b/i.test(t)) return 'walk';
+    return 'train';
+  }
 
-    if (!city || !day) {
-      titleEl.textContent = city ? city.name : 'No Itinerary Loaded';
-      metaEl.textContent = '';
-      if (sortBtn) sortBtn.classList.add('hidden');
-      emptyEl.textContent = 'No stops found for this city yet.';
-      emptyEl.classList.remove('hidden');
-      return;
+  const MODE_WORD = { walk: 'walk', train: 'ride', car: 'drive' };
+  const MODE_TITLE = { walk: 'Walk', train: 'Transit', car: 'Drive' };
+
+  function hopParts(raw) {
+    const text = String(raw || '').replace(/\s+/g, ' ').trim();
+    const mode = hopMode(text);
+    const dm = text.match(/\(?~?\s*(\d+(?:\s*[-–]\s*\d+)?)(?:\s*min(?:ute)?s?|m)\b\)?/i);
+    const duration = dm ? `${dm[1].replace(/\s+/g, '').replace('-', '–')} min` : '';
+    let desc = dm ? text.replace(dm[0], ' ') : text;
+    desc = desc.replace(/\b(?:about|around|approx\.?)\s+/i, ' ');
+    if (mode === 'walk') desc = desc.replace(/^\s*(?:walk(?:ing)?|on foot)\b/i, ' ');
+    desc = desc
+      .replace(/\s*->\s*/g, ' → ')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/^[\s,·:;.(-]+|[\s,·:;(-]+$/g, '')
+      .trim();
+    if (desc) desc = desc.charAt(0).toUpperCase() + desc.slice(1);
+    return { mode, duration, desc, full: text };
+  }
+
+  function ratingValue(text) {
+    const m = String(text || '').match(/(\d(?:\.\d)?)/);
+    const n = m ? Number(m[1]) : NaN;
+    return Number.isFinite(n) && n > 0 && n <= 5 ? n : null;
+  }
+
+  function starsMeter(value) {
+    const wrap = h('span', { class: 'stars', 'aria-hidden': 'true' });
+    const base = h('span', { class: 'stars-base' });
+    const lit = h('span', { class: 'stars-fill', style: `width:${Math.round((value / 5) * 100)}%` });
+    for (let i = 0; i < 5; i += 1) {
+      base.appendChild(icon('star'));
+      lit.appendChild(icon('star'));
     }
+    wrap.append(base, lit);
+    return wrap;
+  }
 
-    const { shortLabel, subtitle } = splitDayLabel(day.label);
-    titleEl.textContent = subtitle || shortLabel;
-    const dayStops = day.stops || [];
-    const shownStops = filteredStops(day);
-    metaEl.textContent = subtitle
-      ? `${shortLabel} · ${dayStops.length} stop${dayStops.length === 1 ? '' : 's'}`
-      : `${city.name} · ${dayStops.length} stop${dayStops.length === 1 ? '' : 's'}`;
+  function factIcon(label) {
+    const l = String(label || '').toLowerCase();
+    if (l.includes('cutoff') || l.includes('heads')) return 'alert';
+    if (l.includes('hour')) return 'clock';
+    if (l.includes('cost') || l.includes('tax') || l.includes('fee')) return 'ticket';
+    if (l.includes('verified')) return 'shield';
+    return 'pin';
+  }
 
-    if (sortBtn) {
-      sortBtn.classList.toggle('hidden', isDaySortedByTime(day));
+  function cityLabel(name) {
+    return String(name || '').replace(/\s*\(Sample\)\s*$/i, '');
+  }
+
+  function formatClock(mins) {
+    const m = ((mins % 1440) + 1440) % 1440;
+    return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  }
+
+  function plural(n, word) {
+    return `${n} ${word}${n === 1 ? '' : 's'}`;
+  }
+
+  function humanizeMins(mins) {
+    if (mins < 60) return `${mins} min`;
+    const hr = Math.floor(mins / 60);
+    const rem = mins % 60;
+    return rem ? `${hr} h ${rem} min` : `${hr} h`;
+  }
+
+  // Each day gets its own colour mood, drawn from the brand palette.
+  const HERO_MOODS = [
+    ['#2E5BFF', '#F5A524', '#14B8A6'],
+    ['#7C5CFF', '#FF7A59', '#2E5BFF'],
+    ['#0EA5E9', '#F5A524', '#E5487D'],
+    ['#14B8A6', '#2E5BFF', '#F5A524'],
+    ['#E5487D', '#7C5CFF', '#0EA5E9'],
+  ];
+
+  function firstPhotoOfDay(stops, cityName) {
+    for (const s of stops) {
+      const p = detailsFor(s, cityName).photos[0];
+      if (p && p.url) return p;
     }
+    return null;
+  }
 
-    const statsEl = document.getElementById('day-stats');
-    if (statsEl) {
-      clearNode(statsEl);
-      const mustCount = dayStops.filter((s) => s.tier === '#1 Must').length;
-      const cutoffCount = dayStops.filter((s) => s.tier === 'Cutoff').length;
-      const addStat = (cls, label) => statsEl.appendChild(el('span', 'day-stat ' + cls, label));
-      addStat('stat-span', dayTimeSpan(dayStops));
-      addStat('stat-stops', `${dayStops.length} stop${dayStops.length === 1 ? '' : 's'}`);
-      if (mustCount) addStat('stat-must', `${mustCount} must`);
-      if (cutoffCount) addStat('stat-cutoff', `${cutoffCount} cutoff${cutoffCount === 1 ? '' : 's'}`);
-    }
+  /* =====================================================================
+   * Actions: the only place UI events change state
+   * ===================================================================== */
 
-    if (!shownStops.length) {
-      emptyEl.textContent = dayStops.length
-        ? 'No stops match this filter. Tap "All" to view the full day.'
-        : 'No stops yet for this day. Tap "+" at the top to add one.';
-      emptyEl.classList.remove('hidden');
-      return;
-    }
-    emptyEl.classList.add('hidden');
+  let toastSeq = 0;
+  function showToast(msg, tone, action) {
+    const text = String(msg || '');
+    const t = tone || (/fail|could not|error|wrong|invalid|offline|ignored|must /i.test(text) ? 'err' : 'ok');
+    S.toast.set({ text, tone: t, id: (toastSeq += 1), action: action || null });
+  }
 
-    const canReorder = state.selectedFilter === 'All';
-    let lastPeriod = '';
+  function setSyncIndicator(status, label) {
+    S.sync.set({ status, label });
+  }
 
-    shownStops.forEach((stop, visIdx) => {
-      const key = stopKey(city.name, day.label, stop);
-      const dayIdx = dayStops.indexOf(stop);
-      const displayNum = dayIdx >= 0 ? dayIdx + 1 : visIdx + 1;
-      const isSelected = state.selectedStopKey === key;
-      const isExpanded = state.expandedNotes.has(key);
-      const isCutoff = stop.tier === 'Cutoff';
+  let focusSeq = 0;
 
-      if (state.selectedFilter === 'All') {
-        const period = getDayPeriod(stop.time);
-        if (period && period !== lastPeriod) {
-          lastPeriod = period;
-          const divider = el('li', 'period-divider');
-          divider.setAttribute('aria-hidden', 'true');
-          divider.appendChild(el('span', 'period-label', period));
-          divider.appendChild(el('span', 'period-rule'));
-          listEl.appendChild(divider);
-        }
+  const actions = {
+    selectCity(idx) {
+      const list = cities.peek();
+      batch(() => {
+        S.cityIdx.set(idx);
+        dayPickedByUser = false;
+        S.dayIdx.set(pickDefaultDayIndex(list[idx]));
+        S.filter.set('All');
+        S.selectedKey.set(null);
+        S.expanded.set(new Set());
+        S.cityMenuOpen.set(false);
+      });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    selectDay(idx) {
+      if (idx === activeDayIdx.peek()) return;
+      batch(() => {
+        dayPickedByUser = true;
+        S.dayIdx.set(idx);
+        S.filter.set('All');
+        S.selectedKey.set(null);
+      });
+      if (S.tab.peek() === 'plan' || S.wide.peek()) {
+        const hero = $('day-hero');
+        const top = hero ? hero.getBoundingClientRect().top + window.scrollY - (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--topbar-h')) || 0) - 12 : 0;
+        if (window.scrollY > top) window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
       }
-
-      const li = el('li', 'stop-item');
-      li.dataset.stopKey = key;
-
-      const card = el(
-        'article',
-        'stop-card' +
-          (isSelected ? ' selected' : '') +
-          (isExpanded ? ' expanded' : '') +
-          (isCutoff ? ' cutoff-card' : '')
-      );
-
-      const toggleExpanded = () => {
-        if (state.expandedNotes.has(key)) {
-          state.expandedNotes.delete(key);
-        } else {
-          state.expandedNotes.add(key);
-          state.selectedStopKey = key;
+    },
+    setFilter(f) {
+      S.filter.set(f);
+    },
+    toggleStop(key) {
+      const next = new Set(S.expanded.peek());
+      const opening = !next.has(key);
+      if (opening) next.add(key);
+      else next.delete(key);
+      batch(() => {
+        S.expanded.set(next);
+        if (opening) {
+          selectSource = 'list';
+          S.selectedKey.set(key);
         }
-        render();
+      });
+    },
+    selectStop(key, source) {
+      selectSource = source || '';
+      S.selectedKey.set(key);
+    },
+    focusStop(stop) {
+      const key = keyFor(stop);
+      if (!hasCoords(stop)) {
+        showToast('No map location for this stop yet', 'info');
+        return;
+      }
+      batch(() => {
+        selectSource = 'focus';
+        S.selectedKey.set(key);
+        if (!S.wide.peek()) S.tab.set('map');
+        S.mapFocus.set({ key, zoom: true, n: (focusSeq += 1) });
+      });
+    },
+    reorderStop(stop, toIndex) {
+      const c = city.peek();
+      const d = day.peek();
+      if (!c || !d) return;
+      const from = d.stops.indexOf(stop);
+      const to = Math.max(0, Math.min(d.stops.length - 1, toIndex));
+      if (from < 0 || to === from) return;
+      const before = {};
+      const transit = S.config.peek().apiUrl ? {} : reorderTransit(d.stops, from, to, before);
+      const body = { action: 'reorder', city: c.name, day: d.label, row: stop.row, expectedName: stop.name, toIndex: to, transit };
+      const label = stop.name.split(':')[0];
+      persistReorder(body, from, to)
+        .then(() => {
+          showToast(`Moved ${label} to stop ${to + 1}`, 'ok', {
+            label: 'Undo',
+            run: () => persistReorder(Object.assign({}, body, { toIndex: from, transit: before }), to, from).catch(() => {}),
+          });
+        })
+        .catch(() => {});
+    },
+    openStop(key) {
+      const next = new Set(S.expanded.peek());
+      next.add(key);
+      batch(() => {
+        selectSource = 'details';
+        S.expanded.set(next);
+        S.selectedKey.set(key);
+        S.tab.set('plan');
+      });
+      requestAnimationFrame(() => {
+        const node = document.querySelector(`.tl-item[data-key="${CSS.escape(key)}"]`);
+        if (node) node.scrollIntoView({ behavior: S.reducedMotion.peek() ? 'auto' : 'smooth', block: 'center' });
+      });
+    },
+    setTab(tab) {
+      batch(() => {
+        S.tab.set(tab);
+        // Opening the map on a live day with nothing picked: start on the
+        // stop you are at (or heading to), not stop 1.
+        if (tab === 'map' && !S.selectedKey.peek()) {
+          const l = live.peek();
+          const pick = l && (l.current || l.next);
+          if (pick && hasCoords(pick.stop)) {
+            selectSource = 'live';
+            S.selectedKey.set(pick.key);
+            S.mapFocus.set({ key: pick.key, zoom: false, n: (focusSeq += 1) });
+          }
+        }
+      });
+      if (tab !== 'map') window.scrollTo({ top: 0 });
+    },
+    openModal(name) {
+      batch(() => {
+        S.cityMenuOpen.set(false);
+        S.modal.set(name);
+      });
+    },
+    closeModal() {
+      S.modal.set(null);
+    },
+  };
+
+  /* =====================================================================
+   * Views (effects)
+   * ===================================================================== */
+
+  function viewTheme() {
+    effect(() => {
+      const choice = S.theme();
+      const dark = isDark();
+      const root = document.documentElement;
+      setAttr(root, 'data-theme', dark ? 'dark' : 'light');
+      setAttr($('theme-color-meta'), 'content', dark ? '#0B0C10' : '#F4F3EF');
+      try {
+        if (choice === 'auto') localStorage.removeItem(THEME_KEY);
+        else localStorage.setItem(THEME_KEY, choice);
+      } catch (_err) {
+        // Storage unavailable (private mode); theme still applies for this session
+      }
+      const seg = $('theme-segmented');
+      const order = ['auto', 'light', 'dark'];
+      if (seg) seg.style.setProperty('--seg-index', String(order.indexOf(choice)));
+      document.querySelectorAll('[data-theme-choice]').forEach((btn) => {
+        const on = btn.dataset.themeChoice === choice;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-checked', String(on));
+      });
+    });
+  }
+
+  function viewTopbar() {
+    const title = $('brand-title');
+    const eyebrow = $('trip-eyebrow');
+    const badge = $('mode-badge');
+    const switchBtn = $('city-switch');
+    const menu = $('city-menu');
+
+    effect(() => {
+      const list = cities();
+      const c = city();
+      const m = mode();
+      setText(title, c ? cityLabel(c.name) : 'City Flow');
+      document.title = c ? `${cityLabel(c.name)} · City Flow` : 'City Flow - Itinerary Planner';
+      setText(eyebrow, c && c.dateRange ? c.dateRange : list.length > 1 ? `${list.length} cities` : '');
+      setText(badge, m === 'sheet' ? 'Live' : m === 'bundle' ? 'Private' : 'Demo');
+      badge.className = 'mode-badge ' + m;
+      switchBtn.classList.toggle('is-multi', list.length > 1);
+      setAttr(switchBtn, 'aria-disabled', list.length > 1 ? null : 'true');
+    });
+
+    effect(() => {
+      const open = S.cityMenuOpen();
+      menu.dataset.open = String(open);
+      switchBtn.setAttribute('aria-expanded', String(open));
+      if (!open) return undefined;
+      const active = activeCityIdx();
+      reconcile(
+        menu,
+        cities().map((c, idx) => ({ c, idx })),
+        (x) => `${x.idx}:${x.c.name}`,
+        (x) => {
+          const btn = h('button', { class: 'city-option', type: 'button', role: 'option', onClick: () => actions.selectCity(x.idx) },
+            h('span', { class: 'city-option-name' }), h('span', { class: 'city-option-meta' }), icon('check', 'city-option-check'));
+          return { node: btn };
+        },
+        (rec, x) => {
+          const stops = (x.c.days || []).reduce((n, d) => n + (d.stops || []).length, 0);
+          setText(rec.node.children[0], cityLabel(x.c.name));
+          setText(rec.node.children[1], [x.c.dateRange, `${plural((x.c.days || []).length, 'day')} · ${plural(stops, 'stop')}`].filter(Boolean).join(' · '));
+          rec.node.classList.toggle('active', x.idx === active);
+          rec.node.setAttribute('aria-selected', String(x.idx === active));
+        }
+      );
+      const onDoc = (e) => {
+        if (!menu.contains(e.target) && !switchBtn.contains(e.target)) S.cityMenuOpen.set(false);
       };
-
-      const top = el('div', 'stop-top');
-      top.addEventListener('click', toggleExpanded);
-
-      const pinClass =
-        stop.tier === '#1 Must'
-          ? 'must'
-          : isCutoff
-            ? 'cutoff'
-            : '';
-      const pinBtn = el('button', 'pin-num' + (pinClass ? ' ' + pinClass : ''), String(displayNum));
-      pinBtn.type = 'button';
-      pinBtn.title = 'Show on map';
-      pinBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        focusStopOnMap(city, day, stop);
-      });
-
-      const main = el('div', 'stop-main');
-      const metaLine = el('div', 'stop-meta-line');
-      metaLine.appendChild(el('span', 'stop-time', stop.time || 'Flex'));
-      if (stop.tier === '#1 Must' || isCutoff) {
-        metaLine.appendChild(el('span', 'tier-badge ' + tierClass(stop.tier), stop.tier === '#1 Must' ? 'Must' : 'Cutoff'));
-      }
-      if (stop.tag) {
-        metaLine.appendChild(el('span', 'tag-badge', stop.tag));
-      }
-      main.appendChild(metaLine);
-
-      main.appendChild(el('h3', 'stop-title', stop.name));
-
-      const cleanedTip = cleanQuickTip(stop.quickTip);
-      if (cleanedTip) {
-        main.appendChild(el('p', 'stop-tip', cleanedTip));
-      }
-
-      const rightControls = el('div', 'stop-right-controls');
-      const chevron = el('span', 'expand-chevron', '▾');
-      chevron.setAttribute('aria-hidden', 'true');
-      rightControls.appendChild(chevron);
-
-      const rail = el('div', 'stop-rail');
-      rail.appendChild(pinBtn);
-
-      top.appendChild(main);
-      if (!isExpanded) {
-        const thumbPhoto = (parseStructuredPlaceDetails(stop, city.name).photos || [])[0];
-        if (thumbPhoto && thumbPhoto.url) {
-          const thumb = el('div', 'stop-thumb');
-          const img = document.createElement('img');
-          img.src = thumbPhoto.url;
-          img.alt = '';
-          img.loading = 'lazy';
-          img.decoding = 'async';
-          img.referrerPolicy = 'no-referrer';
-          img.addEventListener('error', () => thumb.remove());
-          thumb.appendChild(img);
-          top.appendChild(thumb);
-        }
-      }
-      top.appendChild(rightControls);
-      card.appendChild(top);
-
-      if (isExpanded) {
-        const expanded = el('div', 'stop-expanded');
-        const details = parseStructuredPlaceDetails(stop, city.name);
-        const prevStop = dayIdx > 0 ? dayStops[dayIdx - 1] : null;
-        const nextStop = dayIdx >= 0 && dayIdx < dayStops.length - 1 ? dayStops[dayIdx + 1] : null;
-
-        // 0. Embedded Place & Food Photo Gallery
-        if (details.photos.length) {
-          const gallery = buildPhotoGallery(details.photos, stop.name);
-          if (gallery) expanded.appendChild(gallery);
-        }
-
-        // 1. Google Reviews & Verified Check Banner
-        if (details.google) {
-          const rev = el('div', 'review-banner');
-          rev.appendChild(el('span', 'review-stars', `Google ${details.google.ratingText}`));
-          if (details.google.countText) {
-            rev.appendChild(el('span', 'review-count', `(${details.google.countText})`));
-          }
-          if (details.google.extra) {
-            rev.appendChild(el('span', 'review-extra', details.google.extra));
-          }
-          expanded.appendChild(rev);
-        }
-
-        // 2. Critical Facts Grid (Hours/Cutoff, Cost/Tax, Address)
-        if (details.facts.length) {
-          const grid = el('div', 'critical-facts');
-          details.facts.forEach((f) => {
-            const box = el(
-              'div',
-              'fact-box' + (f.tone === 'alert' ? ' alert-fact' : f.tone === 'good' ? ' good-fact' : '')
-            );
-            box.appendChild(el('div', 'fact-label', f.label));
-            box.appendChild(el('div', 'fact-value', f.value));
-            grid.appendChild(box);
-          });
-          expanded.appendChild(grid);
-        }
-
-        // 3. How to Get Here & To Next Stop (with 1-tap live transit/walking directions)
-        const arriveText = details.gettingHere || (prevStop && prevStop.transitNext ? prevStop.transitNext : '');
-        const nextText = stop.transitNext || '';
-        if (arriveText || nextText) {
-          const transitBox = el('div', 'detail-block transit-block');
-          if (arriveText) {
-            const step = el('div', 'transit-step');
-            const stxt = el('div', 'transit-step-text');
-            stxt.appendChild(
-              el('div', 'transit-step-label', prevStop ? `Getting here from ${prevStop.name.split(':')[0]}` : 'Getting here')
-            );
-            stxt.appendChild(el('div', 'transit-step-value', arriveText));
-            step.appendChild(stxt);
-
-            const dirHref = buildGoogleDirectionsUrl(prevStop, stop, city.name, arriveText);
-            if (dirHref) {
-              const dLink = el('a', 'dir-link', 'Route');
-              dLink.href = dirHref;
-              dLink.target = '_blank';
-              dLink.rel = 'noopener noreferrer';
-              step.appendChild(dLink);
-            }
-            transitBox.appendChild(step);
-          }
-
-          if (nextText) {
-            const step = el('div', 'transit-step');
-            const stxt = el('div', 'transit-step-text');
-            stxt.appendChild(
-              el('div', 'transit-step-label', nextStop ? `To next: ${nextStop.name.split(':')[0]}` : 'To next stop')
-            );
-            stxt.appendChild(el('div', 'transit-step-value', nextText));
-            step.appendChild(stxt);
-
-            const dirHref = buildGoogleDirectionsUrl(stop, nextStop, city.name, nextText);
-            if (dirHref) {
-              const dLink = el('a', 'dir-link', 'Route');
-              dLink.href = dirHref;
-              dLink.target = '_blank';
-              dLink.rel = 'noopener noreferrer';
-              step.appendChild(dLink);
-            }
-            transitBox.appendChild(step);
-          }
-          expanded.appendChild(transitBox);
-        }
-
-        // 4. What to Order / Look For
-        if (details.orderText) {
-          const orderBox = el('div', 'detail-block order-block');
-          orderBox.appendChild(el('div', 'detail-heading', details.orderTitle));
-          orderBox.appendChild(el('p', 'detail-copy', details.orderText));
-          expanded.appendChild(orderBox);
-        }
-
-        // 5. Community Feedback
-        if (details.communityText) {
-          const commBox = el('div', 'detail-block community-block');
-          commBox.appendChild(el('div', 'detail-heading', 'Community Feedback'));
-          commBox.appendChild(el('p', 'detail-copy', details.communityText));
-          expanded.appendChild(commBox);
-        }
-
-        // 6. Individual Sub-Stops (with inline Google rating/count + direct Maps link)
-        if (details.subStops.length) {
-          const subSec = el('div', 'substop-section');
-          subSec.appendChild(el('div', 'substop-heading', `Stops in this walk (${details.subStops.length})`));
-          const subUl = el('ul', 'substop-list');
-          details.subStops.forEach((sub) => {
-            const subLi = el('li', 'substop-row');
-            const txt = el('div', 'substop-text');
-            const head = el('div', 'substop-head');
-            head.appendChild(el('span', 'substop-name', sub.name));
-            if (sub.ratingBadge) {
-              head.appendChild(el('span', 'substop-rating', sub.ratingBadge));
-            }
-            txt.appendChild(head);
-            if (sub.detail) txt.appendChild(el('div', 'substop-detail', sub.detail));
-            if (sub.metaLine) txt.appendChild(el('div', 'substop-meta-line', sub.metaLine));
-            subLi.appendChild(txt);
-
-            const mLink = el('a', 'substop-map-link', 'Maps');
-            mLink.href = buildGoogleMapsUrl(sub.query, '');
-            mLink.target = '_blank';
-            mLink.rel = 'noopener noreferrer';
-            subLi.appendChild(mLink);
-            subUl.appendChild(subLi);
-          });
-          subSec.appendChild(subUl);
-          expanded.appendChild(subSec);
-        }
-
-        if (details.logistics) {
-          expanded.appendChild(el('p', 'stop-notes', details.logistics));
-        }
-
-        // 7. Clean 2-group footer: primary map nav on left, muted reorder/edit on right
-        const actions = el('div', 'stop-actions');
-        const navGroup = el('div', 'stop-nav-group');
-
-        const appleHref = safeHttpsUrl(stop.appleMapsUrl) || buildAppleMapsUrl(stop.name, city.name, stop.lat, stop.lng);
-        const appleLink = el('a', 'map-btn apple', 'Apple Maps');
-        appleLink.href = appleHref;
-        appleLink.target = '_blank';
-        appleLink.rel = 'noopener noreferrer';
-        navGroup.appendChild(appleLink);
-
-        const googleHref = safeHttpsUrl(stop.mapsUrl) || buildGoogleMapsUrl(stop.name, city.name);
-        const googleLink = el('a', 'map-btn google', 'Google Maps');
-        googleLink.href = googleHref;
-        googleLink.target = '_blank';
-        googleLink.rel = 'noopener noreferrer';
-        navGroup.appendChild(googleLink);
-
-        if (typeof stop.lat === 'number' && typeof stop.lng === 'number') {
-          const pinActionBtn = el('button', 'map-btn', 'Pin');
-          pinActionBtn.type = 'button';
-          pinActionBtn.title = 'Focus stop on map';
-          pinActionBtn.addEventListener('click', () => focusStopOnMap(city, day, stop));
-          navGroup.appendChild(pinActionBtn);
-        }
-
-        actions.appendChild(navGroup);
-
-        const utilGroup = el('div', 'stop-util-group');
-        const upBtn = el('button', 'mini-btn', '↑');
-        upBtn.type = 'button';
-        upBtn.title = canReorder ? 'Move stop earlier' : 'Clear filter to reorder';
-        upBtn.disabled = !canReorder || dayIdx <= 0;
-        upBtn.addEventListener('click', () =>
-          postMutation({
-            action: 'move',
-            city: city.name,
-            row: stop.row,
-            expectedName: stop.name,
-            direction: 'up',
-          }).catch(() => {})
-        );
-        utilGroup.appendChild(upBtn);
-
-        const downBtn = el('button', 'mini-btn', '↓');
-        downBtn.type = 'button';
-        downBtn.title = canReorder ? 'Move stop later' : 'Clear filter to reorder';
-        downBtn.disabled = !canReorder || dayIdx < 0 || dayIdx >= dayStops.length - 1;
-        downBtn.addEventListener('click', () =>
-          postMutation({
-            action: 'move',
-            city: city.name,
-            row: stop.row,
-            expectedName: stop.name,
-            direction: 'down',
-          }).catch(() => {})
-        );
-        utilGroup.appendChild(downBtn);
-
-        const editBtn = el('button', 'mini-btn', 'Edit');
-        editBtn.type = 'button';
-        editBtn.addEventListener('click', () => openStopModal(city, day, stop));
-        utilGroup.appendChild(editBtn);
-
-        actions.appendChild(utilGroup);
-        expanded.appendChild(actions);
-        card.appendChild(expanded);
-      }
-
-      if (visIdx === 0) li.classList.add('first-stop');
-      if (visIdx === shownStops.length - 1) li.classList.add('last-stop');
-      li.appendChild(rail);
-      li.appendChild(card);
-
-      if (visIdx < shownStops.length - 1) {
-        const nextShown = shownStops[visIdx + 1];
-        let hop = stop.transitNext || '';
-        if (!hop && nextShown) {
-          hop = parseStructuredPlaceDetails(nextShown, city.name).gettingHere || '';
-        }
-        hop = String(hop).replace(/\s+/g, ' ').trim();
-        if (hop) {
-          const firstSentence = hop.split(/(?<=[.;])\s/)[0].replace(/[.;]$/, '');
-          const short = firstSentence.length > 72 ? firstSentence.slice(0, 70).replace(/\s\S*$/, '') + '...' : firstSentence;
-          const isWalk = /\bwalk/i.test(short) && !/\b(train|subway|line|exp|uber|cab|taxi|bus|ferry|lirr)\b/i.test(short);
-          const conn = el('div', 'transit-connector' + (isWalk ? ' walk' : ' ride'));
-          conn.appendChild(el('span', 'transit-icon', isWalk ? '🚶' : '🚇'));
-          const pill = el('span', 'transit-pill', short);
-          pill.title = hop;
-          conn.appendChild(pill);
-          li.appendChild(conn);
-        }
-      }
-
-      listEl.appendChild(li);
+      const onKey = (e) => {
+        if (e.key === 'Escape') S.cityMenuOpen.set(false);
+      };
+      document.addEventListener('pointerdown', onDoc, true);
+      document.addEventListener('keydown', onKey);
+      return () => {
+        document.removeEventListener('pointerdown', onDoc, true);
+        document.removeEventListener('keydown', onKey);
+      };
     });
   }
 
-  function renderInfoPane(city) {
-    const sheetLink = document.getElementById('sheet-link');
-    const safeSheet = safeHttpsUrl(state.payload && state.payload.sheetUrl);
-    if (safeSheet) {
-      sheetLink.href = safeSheet;
-      sheetLink.classList.remove('hidden');
-    } else {
-      sheetLink.classList.add('hidden');
-    }
+  function viewSync() {
+    effect(() => {
+      const { status, label } = S.sync();
+      $('sync-dot').className = 'sync-dot ' + status;
+      setText($('sync-label'), label);
+      const btn = $('sync-btn');
+      btn.classList.toggle('is-busy', status === 'busy');
+      btn.dataset.status = status;
+      setAttr(btn, 'title', `${label}. Tap to refresh`);
+      const chip = $('sync-chip');
+      setText(chip, label);
+      chip.className = 'status-chip ' + status;
+    });
+  }
 
-    const rangeEl = document.getElementById('city-date-range');
-    const infoAlert = document.getElementById('info-alert-copy');
-    const statsEl = document.getElementById('info-stats');
-    clearNode(statsEl);
-
-    if (city) {
-      rangeEl.textContent = `${city.name}${city.dateRange ? ' | ' + city.dateRange : ''}`;
-      if (city.alert) {
-        infoAlert.textContent = city.alert;
-        infoAlert.classList.remove('hidden');
-      } else {
-        infoAlert.classList.add('hidden');
-      }
-
-      const allStops = (city.days || []).flatMap((d) => d.stops || []);
-      const mustTotal = allStops.filter((s) => s.tier === '#1 Must').length;
-      const coordTotal = allStops.filter((s) => typeof s.lat === 'number' && typeof s.lng === 'number').length;
-
-      statsEl.appendChild(el('span', 'stat-chip', `${(city.days || []).length} days`));
-      statsEl.appendChild(el('span', 'stat-chip', `${allStops.length} stops`));
-      statsEl.appendChild(el('span', 'stat-chip', `${mustTotal} must-sees`));
-      statsEl.appendChild(el('span', 'stat-chip', `${coordTotal} mapped pins`));
-    } else {
-      rangeEl.textContent = 'Connect your Apps Script Web App URL or explore Demo Mode.';
-      infoAlert.classList.add('hidden');
-    }
-
-    const skipsList = document.getElementById('skips-list');
-    const skipsEmpty = document.getElementById('skips-empty');
-    const skipsCount = document.getElementById('skips-count');
-    clearNode(skipsList);
-    const skips = (city && city.skips) || [];
-    skipsCount.textContent = String(skips.length);
-    if (!skips.length) {
-      skipsEmpty.classList.remove('hidden');
-    } else {
-      skipsEmpty.classList.add('hidden');
-      skips.forEach((sk) => {
-        const li = el('li', 'skip-item');
-        li.appendChild(el('div', 'skip-name', sk.name));
-        if (sk.reason) {
-          li.appendChild(el('div', 'skip-reason', sk.reason));
+  function viewDayStrip() {
+    const strip = $('day-pills');
+    effect(() => {
+      const c = city();
+      const days = (c && c.days) || [];
+      const active = activeDayIdx();
+      const t = today();
+      reconcile(
+        strip,
+        days.map((d, idx) => ({ d, idx })),
+        (x) => `${x.idx}:${x.d.label}`,
+        (x) => {
+          const node = h('button', { class: 'day-tile', type: 'button', role: 'tab', onClick: () => actions.selectDay(x.idx) },
+            h('span', { class: 'day-tile-wd' }), h('span', { class: 'day-tile-num' }), h('span', { class: 'day-tile-mo' }));
+          return { node };
+        },
+        (rec, x) => {
+          const p = dayParts(x.d.label, x.idx);
+          const isToday = labelIsToday(x.d.label, t);
+          setText(rec.node.children[0], isToday ? 'Today' : p.weekday);
+          setText(rec.node.children[1], p.dateNum);
+          setText(rec.node.children[2], p.month || ((x.d.stops || []).length ? plural(x.d.stops.length, 'stop') : ''));
+          rec.node.classList.toggle('active', x.idx === active);
+          rec.node.classList.toggle('today', isToday);
+          rec.node.setAttribute('aria-selected', String(x.idx === active));
+          rec.node.title = x.d.label;
         }
-        skipsList.appendChild(li);
+      );
+    });
+    // Keep the active tile in view, only when the selection itself changes.
+    effect(() => {
+      const idx = activeDayIdx();
+      city();
+      requestAnimationFrame(() => {
+        const tile = strip.children[idx];
+        if (!tile) return;
+        const left = tile.offsetLeft - (strip.clientWidth - tile.offsetWidth) / 2;
+        strip.scrollTo({ left: Math.max(0, left), behavior: S.reducedMotion.peek() ? 'auto' : 'smooth' });
       });
+    });
+  }
+
+  function viewHero() {
+    const media = $('hero-media');
+    const eyebrow = $('hero-eyebrow');
+    const title = $('day-title');
+    const stats = $('day-stats');
+    const liveEl = $('hero-live');
+    let currentPhoto = '';
+
+    effect(() => {
+      const c = city();
+      const d = day();
+      const idx = activeDayIdx();
+      const stops = dayStops();
+      const total = c && c.days ? c.days.length : 0;
+      if (!c || !d) {
+        setText(eyebrow, c ? cityLabel(c.name) : 'City Flow');
+        setText(title, c ? 'No days planned yet' : 'No itinerary loaded');
+        fill(stats);
+        return;
+      }
+      const p = dayParts(d.label, idx);
+      const datePart = /^day\s*\d+$/i.test(p.shortLabel) ? '' : p.shortLabel;
+      setText(eyebrow, [`Day ${idx + 1} of ${total}`, datePart].filter(Boolean).join('  ·  '));
+      setText(title, p.subtitle || p.shortLabel || cityLabel(c.name));
+
+      const mustCount = stops.filter((s) => s.tier === '#1 Must').length;
+      const cutoffCount = stops.filter((s) => s.tier === 'Cutoff').length;
+      const chipsOut = [h('span', { class: 'hero-chip' }, icon('clock'), dayTimeSpan(stops).replace(' - ', '–'))];
+      chipsOut.push(h('span', { class: 'hero-chip' }, icon('pin'), plural(stops.length, 'stop')));
+      if (mustCount) chipsOut.push(h('span', { class: 'hero-chip must' }, icon('star'), `${mustCount} must`));
+      if (cutoffCount) chipsOut.push(h('span', { class: 'hero-chip cutoff' }, icon('alert'), `${cutoffCount} cutoff${cutoffCount === 1 ? '' : 's'}`));
+      fill(stats, ...chipsOut);
+
+      const mood = HERO_MOODS[idx % HERO_MOODS.length];
+      media.style.setProperty('--mood-a', mood[0]);
+      media.style.setProperty('--mood-b', mood[1]);
+      media.style.setProperty('--mood-c', mood[2]);
+      const photo = firstPhotoOfDay(stops, c.name);
+      const url = photo ? photo.url : '';
+      if (url !== currentPhoto) {
+        currentPhoto = url;
+        fill(media);
+        media.classList.remove('has-photo');
+        if (url) {
+          const img = h('img', { src: url, alt: '', decoding: 'async', referrerpolicy: 'no-referrer' });
+          img.addEventListener('load', () => media.classList.add('has-photo'));
+          img.addEventListener('error', () => img.remove());
+          media.appendChild(img);
+        }
+      }
+    });
+
+    effect(() => {
+      const L = live();
+      if (!L) {
+        setHidden(liveEl, true);
+        setHidden($('hero-dir'), true);
+        return;
+      }
+      const target = L.current || L.next;
+      let content;
+      if (L.current) {
+        content = [h('span', { class: 'live-dot' }), h('span', { class: 'live-label' }, 'Now'), h('span', { class: 'live-name' }, L.current.stop.name)];
+      } else if (L.next) {
+        const wait = L.next.w.start - L.mins;
+        content = [
+          h('span', { class: 'live-label' }, `Next ${formatClock(L.next.w.start)}`),
+          h('span', { class: 'live-name' }, L.next.stop.name),
+          h('span', { class: 'live-eta' }, `in ${humanizeMins(wait)}`),
+        ];
+      } else {
+        content = [icon('check'), h('span', { class: 'live-name' }, 'That is a wrap for today')];
+      }
+      fill(liveEl, ...content);
+      liveEl.onclick = target ? () => actions.openStop(target.key) : null;
+      liveEl.classList.toggle('is-clickable', Boolean(target));
+      setHidden(liveEl, false);
+
+      // Directions go to the next stop (from the current one when you are
+      // at a stop), otherwise to the current stop from where you are.
+      const dirEl = $('hero-dir');
+      const dest = L.next || L.current;
+      const origin = L.next && L.current ? L.current.stop : null;
+      const href = dest ? buildGoogleDirectionsUrl(origin, dest.stop, (city.peek() || {}).name || '', origin ? origin.transitNext : '') : '';
+      if (href) {
+        dirEl.href = href;
+        dirEl.title = `Directions to ${dest.stop.name}`;
+        dirEl.setAttribute('aria-label', `Directions to ${dest.stop.name}`);
+      }
+      setHidden(dirEl, !href);
+    });
+  }
+
+  function viewAlert() {
+    effect(() => {
+      const c = city();
+      const details = $('city-alert-details');
+      if (!c || !c.alert) {
+        setHidden(details, true);
+        return;
+      }
+      setText($('city-alert'), c.alert);
+      setText($('city-alert-preview'), c.alert.split(/(?<=[.!?])\s/)[0]);
+      setHidden(details, false);
+    });
+  }
+
+  function viewFilters() {
+    const wrap = $('filter-chips');
+    effect(() => {
+      const list = chips();
+      const active = activeFilter();
+      const stops = dayStops();
+      const counts = new Map();
+      stops.forEach((s) => {
+        if (s.tag) counts.set(s.tag, (counts.get(s.tag) || 0) + 1);
+      });
+      const must = stops.filter((s) => s.tier === '#1 Must').length;
+      const shown = list.filter((chipName) => chipName !== 'Must-See' || must > 0);
+      reconcile(
+        wrap,
+        shown,
+        (chipName) => chipName,
+        (chipName) => {
+          const iconName = chipName === 'All' ? null : chipName === 'Must-See' ? 'star' : tagIcon(chipName);
+          const node = h('button', { class: `chip tone-${chipName === 'Must-See' ? 'must' : tagTone(chipName)}`, type: 'button', onClick: () => actions.setFilter(chipName) },
+            iconName ? icon(iconName) : null,
+            h('span', { class: 'chip-label' }, chipName === 'Must-See' ? 'Must' : chipName),
+            h('span', { class: 'chip-count' }));
+          return { node };
+        },
+        (rec, chipName) => {
+          const n = chipName === 'All' ? stops.length : chipName === 'Must-See' ? must : counts.get(chipName) || 0;
+          setText(rec.node.querySelector('.chip-count'), String(n));
+          rec.node.classList.toggle('active', chipName === active);
+          rec.node.setAttribute('aria-pressed', String(chipName === active));
+        }
+      );
+      setHidden($('filter-row'), stops.length < 2);
+    });
+    effect(() => {
+      const d = day();
+      dayStops();
+      setHidden($('sort-time-btn'), !d || isDaySortedByTime(d));
+    });
+  }
+
+  /* ---------- Timeline ---------- */
+
+  function stopSignature(stop) {
+    return [stop.row, stop.name, stop.time, stop.tier, stop.tag, stop.quickTip, stop.fullNotes, stop.lat, stop.lng, stop.transitNext, stop.mapsUrl, stop.appleMapsUrl].join('\u0001');
+  }
+
+  function buildStopBody(p) {
+    const { stop, cityName, prevStop, canReorder, dayCount } = p;
+    const details = detailsFor(stop, cityName);
+    const parts = [];
+
+    if (details.photos.length) {
+      const gallery = buildPhotoGallery(details.photos, stop.name);
+      if (gallery) parts.push(gallery);
     }
 
-    const detail = document.getElementById('sync-detail-text');
-    const infoConnectBtn = document.getElementById('info-connect-btn');
-    const infoShareBtn = document.getElementById('info-share-btn');
-    const waBtn = document.getElementById('info-whatsapp-btn');
-    if (state.config.apiUrl) {
-      const ts = state.lastSyncedAt ? state.lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'cached';
-      detail.textContent = `Connected to your private Google Sheet backend (${ts}). All changes sync two-way across iPhone, iPad, and Google Sheets.`;
-      infoConnectBtn.textContent = 'Connection & Share Settings';
-      infoShareBtn.textContent = 'Copy Partner Link';
-      infoShareBtn.classList.remove('hidden');
-      if (waBtn) {
-        const shareUrl = buildPartnerShareUrl(state.config.apiUrl, state.config.accessKey);
-        const msg = `${city ? city.name : 'Trip'} live itinerary & map:\n${shareUrl}`;
-        waBtn.href = 'https://wa.me/?text=' + encodeURIComponent(msg);
-        waBtn.classList.remove('hidden');
+    if (details.google) {
+      const val = ratingValue(details.google.ratingText);
+      parts.push(h('div', { class: 'rating-row' },
+        val ? starsMeter(val) : null,
+        h('strong', { class: 'rating-value' }, val ? val.toFixed(1) : details.google.ratingText),
+        details.google.countText ? h('span', { class: 'rating-count' }, `${details.google.countText} on Google`) : h('span', { class: 'rating-count' }, 'Google'),
+        details.google.extra ? h('span', { class: 'rating-extra' }, icon('shield'), details.google.extra) : null));
+    }
+
+    if (details.facts.length) {
+      parts.push(h('div', { class: 'facts' }, details.facts.map((f) =>
+        h('div', { class: 'fact' + (f.tone === 'alert' ? ' tone-alert' : f.tone === 'good' ? ' tone-good' : '') },
+          h('span', { class: 'fact-icon' }, icon(factIcon(f.label))),
+          h('span', { class: 'fact-text' }, h('span', { class: 'fact-label' }, f.label),
+            /^address$/i.test(f.label)
+              ? externalLink('fact-value fact-link', buildGoogleMapsUrl(`${stop.name.split(':')[0]} ${f.value}`, cityName), [f.value, icon('external', 'fact-link-icon')])
+              : h('span', { class: 'fact-value' }, f.value))))));
+    }
+
+    // Legs between stops live in the timeline; here only the arrival notes.
+    if (details.gettingHere) {
+      const dir = buildGoogleDirectionsUrl(prevStop, stop, cityName, details.gettingHere);
+      const mode = hopMode(details.gettingHere);
+      parts.push(h('div', { class: 'legs' },
+        h('div', { class: 'leg' },
+          h('span', { class: `leg-icon mode-${mode}` }, icon(mode)),
+          h('span', { class: 'leg-text' },
+            h('span', { class: 'leg-label' }, prevStop ? `Getting here from ${prevStop.name.split(':')[0]}` : 'Getting here'),
+            h('span', { class: 'leg-value' }, details.gettingHere)),
+          dir ? externalLink('leg-route', dir, [icon('directions'), 'Directions']) : null)));
+    }
+
+    if (details.orderText) {
+      parts.push(h('div', { class: 'note-block tone-order' },
+        h('div', { class: 'note-head' }, icon(/look|see/i.test(details.orderTitle) ? 'eye' : 'utensils'), details.orderTitle),
+        h('p', { class: 'note-copy' }, details.orderText)));
+    }
+
+    if (details.communityText) {
+      parts.push(h('figure', { class: 'quote-block' },
+        icon('quote', 'quote-mark'),
+        h('blockquote', { class: 'note-copy' }, details.communityText),
+        h('figcaption', {}, 'What people say')));
+    }
+
+    if (details.subStops.length) {
+      parts.push(h('div', { class: 'substops' },
+        h('div', { class: 'note-head' }, icon('route'), `${plural(details.subStops.length, 'stop')} on this walk`),
+        h('ol', { class: 'substop-list' }, details.subStops.map((sub, i) =>
+          h('li', { class: 'substop' },
+            h('span', { class: 'substop-num' }, String(i + 1)),
+            externalLink('substop-text', buildGoogleMapsUrl(sub.query, ''), [
+              h('span', { class: 'substop-head' }, h('span', { class: 'substop-name' }, sub.name), sub.ratingBadge ? h('span', { class: 'substop-rating' }, icon('star'), sub.ratingBadge.replace(/\s*[★*]/g, '').replace(/,\s*/, ' · ')) : null),
+              sub.detail ? h('span', { class: 'substop-detail' }, sub.detail) : null,
+              sub.metaLine ? h('span', { class: 'substop-meta' }, sub.metaLine) : null]),
+            externalLink('substop-link', buildGoogleDirectionsUrl(stop, { name: sub.query }, '', 'walk'), [icon('directions')]))))));
+    }
+
+    if (details.logistics) parts.push(h('p', { class: 'logistics-copy' }, details.logistics));
+
+    const appleHref = safeHttpsUrl(stop.appleMapsUrl) || buildAppleMapsUrl(stop.name, cityName, stop.lat, stop.lng);
+    const tile = (cls, href, ic, label) => externalLink(`qa${cls}`, href, [h('span', { class: 'qa-icon' }, icon(ic)), h('span', { class: 'qa-label' }, label)]);
+    parts.push(h('div', { class: 'quick-actions' },
+      tile(' qa-primary', buildGoogleDirectionsUrl(null, stop, cityName, ''), 'directions', 'Directions'),
+      tile('', placeUrl(stop, cityName), 'pin', 'Google'),
+      tile('', appleHref, 'nav', 'Apple'),
+      hasCoords(stop)
+        ? h('button', { class: 'qa', type: 'button', onClick: () => actions.focusStop(stop) }, h('span', { class: 'qa-icon' }, icon('map')), h('span', { class: 'qa-label' }, 'On map'))
+        : h('button', { class: 'qa', type: 'button', onClick: () => openStopModal(city.peek(), day.peek(), stop) }, h('span', { class: 'qa-icon' }, icon('pencil')), h('span', { class: 'qa-label' }, 'Edit'))));
+    parts.push(h('div', { class: 'card-foot' },
+      h('button', { class: 'text-btn', type: 'button', onClick: () => openStopModal(city.peek(), day.peek(), stop) }, icon('pencil'), 'Edit stop'),
+      canReorder && dayCount > 1 ? h('span', { class: 'foot-hint' }, icon('grip'), 'Drag the handle to reorder') : null));
+
+    return parts;
+  }
+
+  function createStopRow(item, key, index) {
+    const rec = { props: item, headSig: '', bodySig: '' };
+    const nodeBtn = h('button', { class: 'tl-node', type: 'button', title: 'Show on map', onClick: (e) => {
+      e.stopPropagation();
+      actions.focusStop(rec.props.stop);
+    } });
+    const eyebrow = h('div', { class: 'stop-eyebrow' });
+    const name = h('h3', { class: 'stop-name' });
+    const tip = h('p', { class: 'stop-tip' });
+    const meta = h('div', { class: 'stop-meta' });
+    const thumb = h('div', { class: 'stop-thumb' });
+    const handle = h('button', { class: 'drag-handle', type: 'button', title: 'Drag to reorder', 'aria-label': 'Reorder: drag, or use the up and down arrow keys' }, icon('grip'));
+    handle.addEventListener('click', (e) => e.stopPropagation());
+    handle.addEventListener('pointerdown', (e) => beginDrag(e, rec));
+    handle.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      e.preventDefault();
+      e.stopPropagation();
+      const pr = rec.props;
+      if (!pr.canReorder) return;
+      actions.reorderStop(pr.stop, pr.dayIdx + (e.key === 'ArrowUp' ? -1 : 1));
+      requestAnimationFrame(() => handle.focus());
+    });
+    const head = h('div', { class: 'stop-head', role: 'button', tabindex: '0' },
+      h('div', { class: 'stop-head-text' }, eyebrow, name, tip, meta), thumb,
+      h('div', { class: 'stop-side' }, icon('chevron-down', 'stop-chevron'), handle));
+    const toggle = () => actions.toggleStop(key);
+    head.addEventListener('click', toggle);
+    head.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        toggle();
       }
-    } else if (state.bundleKey) {
-      const ts = state.lastSyncedAt ? state.lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'cached';
-      detail.textContent = `Unlocked via Private Magic Link (${ts}). Check-offs and edits save on this device.`;
-      infoConnectBtn.textContent = 'Magic Link & Settings';
-      infoShareBtn.textContent = 'Copy 1-Tap Magic Link';
-      infoShareBtn.classList.remove('hidden');
-      if (waBtn) {
-        const shareUrl = buildMagicLinkUrl(state.bundleKey);
-        const msg = `${city ? city.name : 'Trip'} itinerary & map (tap to open in Safari):\n${shareUrl}`;
-        waBtn.href = 'https://wa.me/?text=' + encodeURIComponent(msg);
-        waBtn.classList.remove('hidden');
+    });
+    const body = h('div', { class: 'stop-body' });
+    const bodyWrap = h('div', { class: 'stop-body-wrap' }, body);
+    const card = h('article', { class: 'stop-card' }, head, bodyWrap);
+    const node = h('li', { class: 'tl-item', dataset: { key } }, h('div', { class: 'tl-rail' }, nodeBtn), card);
+    Object.assign(rec, { node, nodeBtn, eyebrow, name, tip, meta, thumb, head, body, card, handle });
+    markEntering(node, index);
+    return rec;
+  }
+
+  function updateStopRow(rec, p) {
+    rec.props = p;
+    const { stop, cityName, num, liveState } = p;
+    const tc = tierClass(stop.tier);
+    const sig = `${stopSignature(stop)}|${num}|${cityName}`;
+    if (sig !== rec.headSig) {
+      rec.headSig = sig;
+      rec.bodySig = '';
+      const t = timeParts(stop.time);
+      const eyebrowParts = [h('span', { class: 'stop-time' }, t.start, t.end ? h('span', { class: 'stop-time-end' }, `–${t.end}`) : null)];
+      if (t.extra) eyebrowParts.push(h('span', { class: 'stop-time-note' }, t.extra));
+      if (tc === 'must') eyebrowParts.push(h('span', { class: 'tier-badge must' }, icon('star'), 'Must'));
+      if (tc === 'cutoff') eyebrowParts.push(h('span', { class: 'tier-badge cutoff' }, icon('alert'), 'Cutoff'));
+      eyebrowParts.push(h('span', { class: 'live-badge' }));
+      fill(rec.eyebrow, ...eyebrowParts);
+      setText(rec.name, stop.name);
+      const cleanedTip = cleanQuickTip(stop.quickTip);
+      setText(rec.tip, cleanedTip);
+      setHidden(rec.tip, !cleanedTip);
+      const details = detailsFor(stop, cityName);
+      const metaParts = [];
+      if (stop.tag) metaParts.push(h('span', { class: `meta-tag tone-${tagTone(stop.tag)}` }, icon(tagIcon(stop.tag)), stop.tag));
+      if (details.google) {
+        const val = ratingValue(details.google.ratingText);
+        metaParts.push(h('span', { class: 'meta-rating' }, icon('star'), val ? val.toFixed(1) : details.google.ratingText,
+          details.google.countText ? h('span', { class: 'meta-muted' }, `(${details.google.countText})`) : null));
       }
-    } else {
-      detail.textContent = 'Running built-in Tokyo Demo itinerary in browser storage. Open your 1-tap magic link or connect a passkey to view your private trip.';
-      infoConnectBtn.textContent = 'Unlock Private Trip';
-      infoShareBtn.classList.add('hidden');
-      if (waBtn) waBtn.classList.add('hidden');
+      if (details.subStops.length) metaParts.push(h('span', { class: 'meta-muted' }, plural(details.subStops.length, 'stop')));
+      fill(rec.meta, ...metaParts);
+      const photo = details.photos[0];
+      fill(rec.thumb);
+      if (photo && photo.url) {
+        const img = h('img', { src: photo.url, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' });
+        img.addEventListener('error', () => rec.thumb.classList.add('is-empty'));
+        rec.thumb.classList.remove('is-empty');
+        rec.thumb.appendChild(img);
+      } else {
+        rec.thumb.classList.add('is-empty');
+      }
+      setText(rec.nodeBtn, String(num));
+      rec.nodeBtn.setAttribute('aria-label', `Stop ${num}: show ${stop.name} on map`);
+      rec.node.className = `tl-item tier-${tc}`;
+    }
+    const liveBadge = rec.eyebrow.querySelector('.live-badge');
+    setText(liveBadge, liveState === 'now' ? 'Now' : liveState === 'next' ? 'Up next' : '');
+    rec.node.classList.toggle('is-past', liveState === 'past');
+    rec.node.classList.toggle('is-now', liveState === 'now');
+    rec.node.classList.toggle('is-next', liveState === 'next');
+    rec.node.classList.toggle('is-selected', p.selected);
+    rec.node.classList.toggle('is-expanded', p.expanded);
+    rec.head.setAttribute('aria-expanded', String(p.expanded));
+    rec.handle.classList.toggle('is-off', !(p.canReorder && p.dayCount > 1));
+    rec.handle.disabled = !(p.canReorder && p.dayCount > 1);
+
+    if (p.expanded) {
+      const bsig = [rec.headSig, p.prevStop ? stopSignature(p.prevStop) : '', p.canReorder, p.dayCount].join('|');
+      if (bsig !== rec.bodySig) {
+        rec.bodySig = bsig;
+        fill(rec.body, ...buildStopBody(p));
+      }
     }
   }
 
-  function createTileLayer(useFallback) {
+  function createHopRow(item, key, index) {
+    const line = h('div', { class: 'hop-line' });
+    const desc = h('p', { class: 'hop-desc' });
+    const node = h('li', { class: 'tl-hop' }, h('span', { class: 'hop-icon' }), h('div', { class: 'hop-body' }, line, desc));
+    desc.addEventListener('click', () => {
+      if (desc.classList.contains('can-expand')) node.classList.toggle('is-open');
+    });
+    markEntering(node, index);
+    return { node, line, desc, sig: '' };
+  }
+
+  function updateHopRow(rec, item) {
+    const sig = [item.text, item.cityName, item.from ? stopSignature(item.from) : '', item.to ? stopSignature(item.to) : ''].join('|');
+    if (rec.sig === sig) return;
+    rec.sig = sig;
+    const hp = hopParts(item.text);
+    rec.node.className = `tl-hop mode-${hp.mode}`;
+    fill(rec.node.firstChild, icon(hp.mode));
+    const dist = formatDistance(distanceMeters(item.from, item.to));
+    const dir = buildGoogleDirectionsUrl(item.from, item.to, item.cityName, item.text);
+    fill(rec.line,
+      h('span', { class: 'hop-pill' }, hp.duration ? h('strong', {}, hp.duration) : null, h('span', {}, hp.duration ? MODE_WORD[hp.mode] : MODE_TITLE[hp.mode])),
+      dist ? h('span', { class: 'hop-dist' }, dist) : null,
+      dir ? externalLink('hop-dir', dir, [icon('directions'), h('span', {}, 'Directions')]) : null);
+    const link = rec.line.querySelector('.hop-dir');
+    if (link && item.to) link.setAttribute('aria-label', `Directions to ${item.to.name}`);
+    setText(rec.desc, hp.desc);
+    setHidden(rec.desc, !hp.desc);
+    rec.desc.classList.remove('can-expand');
+    requestAnimationFrame(() => {
+      rec.desc.classList.toggle('can-expand', rec.desc.scrollHeight > rec.desc.clientHeight + 2);
+    });
+  }
+
+  /* ---------- Drag to reorder ----------
+   * The handle on each card starts a drag at once (it has touch-action:none,
+   * so the page itself still scrolls normally). While dragging, the list folds
+   * to cards only, the card follows the finger and the others slide apart to
+   * show where it will land. Dropping commits through actions.reorderStop.
+   */
+  let drag = null;
+
+  function beginDrag(e, rec) {
+    if (drag || !rec.props.canReorder || rec.props.dayCount < 2) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const handle = e.currentTarget;
+    try {
+      handle.setPointerCapture(e.pointerId);
+    } catch (_err) {
+      // Capture is a nicety; dragging still works without it
+    }
+    const before = rec.node.getBoundingClientRect().top;
+    document.body.classList.add('is-reordering', 'drag-settle');
+    window.scrollBy(0, rec.node.getBoundingClientRect().top - before);
+    const drift = rec.node.getBoundingClientRect().top - before;
+    const items = Array.from($('stops-list').querySelectorAll(':scope > .tl-item'));
+    const rects = items.map((n) => {
+      const r = n.getBoundingClientRect();
+      return { top: r.top + window.scrollY, h: r.height };
+    });
+    const from = items.indexOf(rec.node);
+    if (from < 0) {
+      document.body.classList.remove('is-reordering', 'drag-settle');
+      return;
+    }
+    const gap = items.length > 1 ? Math.max(0, rects[1].top - rects[0].top - rects[0].h) : 0;
+    const list = $('stops-list');
+    const slotEl = h('div', { class: 'drop-slot', 'aria-hidden': 'true' });
+    slotEl.style.height = `${rects[from].h - 10}px`;
+    list.appendChild(slotEl);
+    drag = { rec, handle, items, rects, from, to: -1, gap, startY: e.clientY, lastY: e.clientY, drift, scroll0: window.scrollY, raf: 0, list, slotEl };
+    rec.node.classList.add('is-dragging');
+    positionDrag();
+    requestAnimationFrame(() => document.body.classList.remove('drag-settle'));
+    handle.addEventListener('pointermove', onDragMove);
+    handle.addEventListener('pointerup', onDragEnd);
+    handle.addEventListener('pointercancel', onDragEnd);
+    drag.raf = requestAnimationFrame(autoScrollDrag);
+    if (navigator.vibrate) navigator.vibrate(8);
+  }
+
+  function onDragMove(e) {
+    if (!drag) return;
+    drag.lastY = e.clientY;
+    positionDrag();
+  }
+
+  function positionDrag() {
+    const d = drag;
+    const dy = d.lastY - d.startY - d.drift + (window.scrollY - d.scroll0);
+    d.rec.node.style.transform = `translate3d(0, ${dy}px, 0)`;
+    const center = d.rects[d.from].top + d.rects[d.from].h / 2 + dy;
+    let to = 0;
+    d.rects.forEach((r, i) => {
+      if (i !== d.from && r.top + r.h / 2 < center) to += 1;
+    });
+    if (to === d.to) return;
+    d.to = to;
+    const slot = d.rects[d.from].h + d.gap;
+    // Dashed outline where the card will land
+    const landTop = to > d.from ? d.rects[to].top + d.rects[to].h - d.rects[d.from].h : d.rects[to].top;
+    const listTop = d.list.getBoundingClientRect().top + window.scrollY;
+    d.slotEl.style.transform = `translate3d(0, ${landTop - listTop + 5}px, 0)`;
+    d.items.forEach((n, i) => {
+      if (i === d.from) return;
+      let shift = 0;
+      if (d.from < to && i > d.from && i <= to) shift = -slot;
+      else if (to < d.from && i >= to && i < d.from) shift = slot;
+      n.style.transform = shift ? `translate3d(0, ${shift}px, 0)` : '';
+    });
+    if (navigator.vibrate) navigator.vibrate(4);
+  }
+
+  function autoScrollDrag() {
+    if (!drag) return;
+    const top = $('topbar').getBoundingClientRect().bottom + 48;
+    const bottom = window.innerHeight - (S.wide.peek() ? 48 : 120);
+    let v = 0;
+    if (drag.lastY < top) v = -Math.min(16, (top - drag.lastY) / 4 + 2);
+    else if (drag.lastY > bottom) v = Math.min(16, (drag.lastY - bottom) / 4 + 2);
+    if (v) {
+      window.scrollBy(0, v);
+      positionDrag();
+    }
+    drag.raf = requestAnimationFrame(autoScrollDrag);
+  }
+
+  function onDragEnd() {
+    const d = drag;
+    if (!d) return;
+    drag = null;
+    cancelAnimationFrame(d.raf);
+    d.handle.removeEventListener('pointermove', onDragMove);
+    d.handle.removeEventListener('pointerup', onDragEnd);
+    d.handle.removeEventListener('pointercancel', onDragEnd);
+    let target = 0;
+    if (d.to > d.from) for (let i = d.from + 1; i <= d.to; i += 1) target += d.rects[i].h + d.gap;
+    else for (let i = d.to; i < d.from; i += 1) target -= d.rects[i].h + d.gap;
+    d.rec.node.classList.add('is-dropping');
+    d.rec.node.style.transform = `translate3d(0, ${target}px, 0)`;
+    const settle = () => {
+      const anchor = d.rec.node;
+      document.body.classList.add('drag-settle');
+      d.items.forEach((n) => {
+        n.style.transform = '';
+      });
+      anchor.classList.remove('is-dragging', 'is-dropping');
+      d.slotEl.remove();
+      if (d.to !== d.from) actions.reorderStop(d.rec.props.stop, d.to);
+      const top0 = anchor.getBoundingClientRect().top;
+      document.body.classList.remove('is-reordering');
+      window.scrollBy(0, anchor.getBoundingClientRect().top - top0);
+      requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.remove('drag-settle')));
+    };
+    if (S.reducedMotion.peek()) settle();
+    else setTimeout(settle, 200);
+  }
+
+  const PERIOD_ICONS = { Morning: 'sunrise', Midday: 'sun', Afternoon: 'sunset', Evening: 'moon' };
+
+  function viewTimeline() {
+    const list = $('stops-list');
+    const empty = $('empty-state');
+    effect(() => {
+      const c = city();
+      const d = day();
+      const all = dayStops();
+      const shown = shownStops();
+      const filter = activeFilter();
+      const selected = S.selectedKey();
+      const expanded = S.expanded();
+      const L = live();
+
+      if (!c || !d) {
+        reconcile(list, [], () => '', () => null, () => {});
+        fill(empty, h('strong', {}, c ? 'No days yet' : 'Nothing loaded yet'), h('span', {}, c ? 'Add a stop with the + button.' : 'Unlock your private trip from Settings.'));
+        setHidden(empty, false);
+        return;
+      }
+      if (!shown.length) {
+        reconcile(list, [], () => '', () => null, () => {});
+        fill(empty,
+          h('strong', {}, all.length ? 'Nothing matches this filter' : 'A blank day'),
+          h('span', {}, all.length ? 'Tap All to see the full day.' : 'Tap + to add a place and City Flow will find the best slot.'));
+        setHidden(empty, false);
+        return;
+      }
+      setHidden(empty, true);
+
+      const rows = [];
+      let lastPeriod = '';
+      const nowBeforeKey = L && !L.current && L.next ? L.next.key : null;
+      shown.forEach((stop, visIdx) => {
+        const key = stopKey(c.name, d.label, stop);
+        if (filter === 'All') {
+          const period = getDayPeriod(stop.time);
+          if (period && period !== lastPeriod) {
+            lastPeriod = period;
+            rows.push({ type: 'period', key: `p:${period}`, period });
+          }
+        }
+        if (key === nowBeforeKey) rows.push({ type: 'now', key: 'now', mins: L.mins });
+        const dayIdx = all.indexOf(stop);
+        rows.push({
+          type: 'stop',
+          key,
+          stop,
+          cityName: c.name,
+          num: dayIdx >= 0 ? dayIdx + 1 : visIdx + 1,
+          selected: selected === key,
+          expanded: expanded.has(key),
+          liveState: L ? L.status.get(key) || '' : '',
+          prevStop: dayIdx > 0 ? all[dayIdx - 1] : null,
+          nextStop: dayIdx >= 0 && dayIdx < all.length - 1 ? all[dayIdx + 1] : null,
+          canReorder: filter === 'All',
+          dayIdx,
+          dayCount: all.length,
+        });
+        if (visIdx < shown.length - 1) {
+          let hop = stop.transitNext || '';
+          if (!hop) hop = detailsFor(shown[visIdx + 1], c.name).gettingHere || '';
+          if (String(hop).trim()) rows.push({ type: 'hop', key: `h:${key}`, text: hop, from: stop, to: shown[visIdx + 1], cityName: c.name });
+        }
+      });
+      if (L && L.done) rows.push({ type: 'now', key: 'now', mins: L.mins });
+
+      reconcile(
+        list,
+        rows,
+        (r) => `${r.type}:${r.key}`,
+        (r, key, index) => {
+          if (r.type === 'stop') return createStopRow(r, r.key, index);
+          if (r.type === 'hop') return createHopRow(r, r.key, index);
+          if (r.type === 'now') return { node: h('li', { class: 'tl-now' }, h('span', { class: 'tl-now-pill' }), h('span', { class: 'tl-now-line' })) };
+          const node = h('li', { class: 'tl-period', 'aria-hidden': 'true' }, icon(PERIOD_ICONS[r.period] || 'clock'), h('span', {}, r.period), h('span', { class: 'tl-period-rule' }));
+          markEntering(node, index);
+          return { node };
+        },
+        (rec, r) => {
+          if (r.type === 'stop') updateStopRow(rec, r);
+          else if (r.type === 'hop') updateHopRow(rec, r);
+          else if (r.type === 'now') setText(rec.node.firstChild, `Now ${formatClock(r.mins)}`);
+        }
+      );
+    });
+  }
+
+  /* ---------- Trip / info pane ---------- */
+
+  function viewInfo() {
+    effect(() => {
+      const c = city();
+      const p = S.payload();
+      const safeSheet = safeHttpsUrl(p && p.sheetUrl);
+      const sheetLink = $('sheet-link');
+      if (safeSheet) sheetLink.href = safeSheet;
+      setHidden(sheetLink, !safeSheet);
+
+      setText($('overview-title'), c ? cityLabel(c.name) : 'No trip loaded');
+      setText($('city-date-range'), c ? c.dateRange || '' : 'Unlock your private trip or explore the demo.');
+      const infoAlert = $('info-alert-copy');
+      setText(infoAlert, c && c.alert ? c.alert : '');
+      setHidden(infoAlert, !(c && c.alert));
+
+      const statsEl = $('info-stats');
+      if (!c) {
+        fill(statsEl);
+        return;
+      }
+      const allStops = (c.days || []).flatMap((dd) => dd.stops || []);
+      const stat = (n, label) => h('div', { class: 'big-stat' }, h('strong', {}, String(n)), h('span', {}, label));
+      fill(statsEl,
+        stat((c.days || []).length, 'days'),
+        stat(allStops.length, 'stops'),
+        stat(allStops.filter((s) => s.tier === '#1 Must').length, 'must-see'),
+        stat(allStops.filter(hasCoords).length, 'mapped'));
+    });
+
+    const glance = $('glance-list');
+    effect(() => {
+      const c = city();
+      const active = activeDayIdx();
+      const t = today();
+      reconcile(
+        glance,
+        ((c && c.days) || []).map((d, idx) => ({ d, idx })),
+        (x) => `${x.idx}:${x.d.label}`,
+        (x) => {
+          const node = h('li', {}, h('button', { class: 'glance-row', type: 'button', onClick: () => {
+            actions.selectDay(x.idx);
+            actions.setTab('plan');
+          } }, h('span', { class: 'glance-date' }, h('span', {}), h('strong', {})), h('span', { class: 'glance-text' }, h('span', { class: 'glance-title' }), h('span', { class: 'glance-meta' })), icon('chevron-right', 'glance-chevron')));
+          return { node };
+        },
+        (rec, x) => {
+          const p = dayParts(x.d.label, x.idx);
+          const btn = rec.node.firstChild;
+          const stops = x.d.stops || [];
+          const must = stops.filter((s) => s.tier === '#1 Must').length;
+          setText(btn.children[0].children[0], labelIsToday(x.d.label, t) ? 'Today' : p.weekday || 'Day');
+          setText(btn.children[0].children[1], p.dateNum);
+          setText(btn.children[1].children[0], p.subtitle || p.shortLabel);
+          setText(btn.children[1].children[1], [plural(stops.length, 'stop'), must ? `${must} must` : '', stops.length ? dayTimeSpan(stops).replace(' - ', '–') : ''].filter(Boolean).join(' · '));
+          btn.classList.toggle('active', x.idx === active);
+        }
+      );
+    });
+
+    effect(() => {
+      const c = city();
+      const skips = (c && c.skips) || [];
+      setText($('skips-count'), String(skips.length));
+      setHidden($('skips-empty'), skips.length > 0);
+      fill($('skips-list'), ...skips.map((sk) =>
+        h('li', { class: 'skip-item' }, h('span', { class: 'skip-icon' }, icon('ban')),
+          h('span', { class: 'skip-text' }, h('strong', {}, sk.name), sk.reason ? h('span', {}, sk.reason) : null))));
+    });
+
+    effect(() => {
+      const m = mode();
+      const cfg = S.config();
+      const key = S.bundleKey();
+      const last = S.lastSyncedAt();
+      const c = city();
+      const ts = last ? last.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'cached copy';
+      const detail = $('sync-detail-text');
+      const connectBtn = $('info-connect-btn');
+      const shareBtn = $('info-share-btn');
+      const wa = $('info-whatsapp-btn');
+      const label = (btn, text) => setText(btn.querySelector('span'), text);
+      if (m === 'sheet') {
+        setText(detail, `Connected to your Google Sheet (last sync ${ts}). Changes sync both ways across iPhone, iPad and the Sheet.`);
+        label(connectBtn, 'Connection settings');
+        label(shareBtn, 'Copy partner link');
+        setHidden(shareBtn, false);
+        wa.href = 'https://wa.me/?text=' + encodeURIComponent(`${c ? cityLabel(c.name) : 'Trip'} live itinerary and map:\n${buildPartnerShareUrl(cfg.apiUrl, cfg.accessKey)}`);
+        setHidden(wa, false);
+      } else if (m === 'bundle') {
+        setText(detail, `Unlocked with your private magic link (${ts}). Edits and added places save on this device.`);
+        label(connectBtn, 'Magic link and settings');
+        label(shareBtn, 'Copy magic link');
+        setHidden(shareBtn, false);
+        wa.href = 'https://wa.me/?text=' + encodeURIComponent(`${c ? cityLabel(c.name) : 'Trip'} itinerary and map (open in Safari):\n${buildMagicLinkUrl(key)}`);
+        setHidden(wa, false);
+      } else {
+        setText(detail, 'You are looking at a sample Tokyo itinerary saved in this browser. Open your magic link or paste the passkey to see your private trip.');
+        label(connectBtn, 'Unlock private trip');
+        setHidden(shareBtn, true);
+        setHidden(wa, true);
+      }
+    });
+
+    effect(() => {
+      // Weather handoff links follow the loaded cities and the open city.
+      const href = buildWeatherCitiesUrl();
+      const a = $('weather-header-link');
+      const b = $('weather-info-link');
+      if (a && a.href !== href) a.href = href;
+      if (b && b.href !== href) b.href = href;
+    });
+  }
+
+  /* ---------- Tabs, modals, toast ---------- */
+
+  function viewTabs() {
+    effect(() => {
+      const tab = S.tab();
+      document.body.dataset.tab = tab;
+      const order = ['plan', 'map', 'info'];
+      document.querySelector('.tabbar-inner').style.setProperty('--tab-index', String(order.indexOf(tab)));
+      document.querySelectorAll('.nav-tab').forEach((btn) => {
+        const on = btn.dataset.target === tab;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-current', on ? 'page' : 'false');
+      });
+    });
+  }
+
+  const MODALS = { stop: 'stop-modal-backdrop', place: 'place-modal-backdrop', connect: 'connect-modal-backdrop' };
+
+  function viewModals() {
+    let lastFocus = null;
+    effect(() => {
+      const open = S.modal();
+      Object.keys(MODALS).forEach((name) => {
+        const el = $(MODALS[name]);
+        const on = open === name;
+        el.dataset.open = String(on);
+        if (on) el.removeAttribute('inert');
+        else el.setAttribute('inert', '');
+      });
+      document.body.classList.toggle('has-modal', Boolean(open));
+      if (open) {
+        lastFocus = untrack(() => document.activeElement);
+        const onKey = (e) => {
+          if (e.key === 'Escape') actions.closeModal();
+        };
+        document.addEventListener('keydown', onKey);
+        return () => document.removeEventListener('keydown', onKey);
+      }
+      if (lastFocus && typeof lastFocus.focus === 'function') {
+        try {
+          lastFocus.focus({ preventScroll: true });
+        } catch (_err) {
+          // focus is best effort
+        }
+      }
+      lastFocus = null;
+      return undefined;
+    });
+  }
+
+  function viewToast() {
+    const el = $('toast');
+    const iconUse = $('toast-icon-use');
+    effect(() => {
+      const t = S.toast();
+      if (!t) {
+        el.dataset.show = 'false';
+        return undefined;
+      }
+      setText($('toast-text'), t.text);
+      iconUse.setAttribute('href', t.tone === 'err' ? '#i-alert' : t.tone === 'info' ? '#i-pin' : '#i-check');
+      el.dataset.tone = t.tone;
+      const btn = $('toast-action');
+      if (t.action) {
+        setText(btn, t.action.label);
+        btn.onclick = () => {
+          S.toast.set(null);
+          t.action.run();
+        };
+      }
+      setHidden(btn, !t.action);
+      el.classList.toggle('has-action', Boolean(t.action));
+      el.dataset.show = 'true';
+      const timer = setTimeout(() => S.toast.set(null), t.action ? 5600 : 3400);
+      return () => clearTimeout(timer);
+    });
+  }
+
+  /* =====================================================================
+   * Map
+   * ===================================================================== */
+
+  const mapState = {
+    map: null,
+    tileLayer: null,
+    tileDark: null,
+    tileErrors: 0,
+    fallback: false,
+    markers: null,
+    routes: null,
+    byKey: new Map(),
+    coords: [],
+    viewId: '',
+    fittedId: '',
+  };
+
+  function createTileLayer(dark, useFallback) {
     if (useFallback) {
       return window.L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
         maxZoom: 19,
         attribution: '&copy; Esri',
+        className: 'tiles-fallback',
       });
     }
-    return window.L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+    const style = dark ? 'dark_all' : 'rastertiles/voyager';
+    return window.L.tileLayer(`https://{s}.basemaps.cartocdn.com/${style}/{z}/{x}/{y}{r}.png`, {
       maxZoom: 20,
       subdomains: 'abcd',
       attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+      className: dark ? 'tiles-dark' : 'tiles-light',
     });
   }
 
-  function ensureMap() {
-    if (state.map || typeof window.L === 'undefined') return;
-    const mapContainer = document.getElementById('map');
-    if (!mapContainer || mapContainer.offsetWidth === 0 || mapContainer.offsetHeight === 0) {
-      return;
-    }
-    state.map = window.L.map(mapContainer, { zoomControl: true }).setView([40.758, -73.9855], 12);
-    state.tileErrorCount = 0;
-    state.tileFallbackActive = false;
-    state.tileLayer = createTileLayer(false);
-    state.tileLayer.on('tileerror', () => {
-      state.tileErrorCount += 1;
-      if (!state.tileFallbackActive && state.tileErrorCount >= 3 && state.map) {
-        state.tileFallbackActive = true;
-        state.map.removeLayer(state.tileLayer);
-        state.tileLayer = createTileLayer(true).addTo(state.map);
+  function mountTiles(dark) {
+    const m = mapState.map;
+    if (!m) return;
+    if (mapState.tileLayer) m.removeLayer(mapState.tileLayer);
+    mapState.tileErrors = 0;
+    const layer = createTileLayer(dark, mapState.fallback);
+    layer.on('tileerror', () => {
+      mapState.tileErrors += 1;
+      if (!mapState.fallback && mapState.tileErrors >= 3) {
+        mapState.fallback = true;
+        mountTiles(dark);
       }
     });
-    state.tileLayer.addTo(state.map);
-    state.markersLayer = window.L.layerGroup().addTo(state.map);
-    state.polylineLayer = window.L.layerGroup().addTo(state.map);
-  }
-
-  function renderSelectedDock(city, day, stop) {
-    const dock = document.getElementById('selected-dock');
-    clearNode(dock);
-    if (!stop) {
-      dock.classList.add('hidden');
-      return;
-    }
-    dock.classList.remove('hidden');
-    const info = el('div', 'selected-dock-info');
-    info.appendChild(el('div', 'selected-dock-title', stop.name));
-    const tip = cleanQuickTip(stop.quickTip);
-    info.appendChild(el('div', 'selected-dock-sub', `${stop.time || 'Flex'}${tip ? ' · ' + tip : ''}`));
-
-    const acts = el('div', 'selected-dock-actions');
-    const detailsBtn = el('button', 'map-btn', 'Details');
-    detailsBtn.type = 'button';
-    detailsBtn.addEventListener('click', () => {
-      const key = stopKey(city.name, day.label, stop);
-      state.selectedStopKey = key;
-      state.expandedNotes.add(key);
-      if (window.innerWidth < 820) {
-        switchMobileTab('plan');
-      }
-      render();
-      setTimeout(() => highlightSelectedCard(key), 60);
-    });
-
-    const appleA = el('a', 'map-btn apple', 'Apple');
-    appleA.href = safeHttpsUrl(stop.appleMapsUrl) || buildAppleMapsUrl(stop.name, city.name, stop.lat, stop.lng);
-    appleA.target = '_blank';
-    appleA.rel = 'noopener noreferrer';
-
-    const googleA = el('a', 'map-btn google', 'Google');
-    googleA.href = safeHttpsUrl(stop.mapsUrl) || buildGoogleMapsUrl(stop.name, city.name);
-    googleA.target = '_blank';
-    googleA.rel = 'noopener noreferrer';
-
-    acts.appendChild(detailsBtn);
-    acts.appendChild(appleA);
-    acts.appendChild(googleA);
-    dock.appendChild(info);
-    dock.appendChild(acts);
-  }
-
-  function buildPopupElement(city, stop) {
-    const box = el('div', 'popup-box');
-    box.appendChild(el('div', 'popup-title', stop.name));
-    const tip = cleanQuickTip(stop.quickTip);
-    box.appendChild(el('div', 'popup-meta', `${stop.time || 'Flex'}${tip ? ' · ' + tip : ''}`));
-    const links = el('div', 'popup-links');
-    const aLink = el('a', 'popup-link', 'Apple Maps');
-    aLink.href = safeHttpsUrl(stop.appleMapsUrl) || buildAppleMapsUrl(stop.name, city.name, stop.lat, stop.lng);
-    aLink.target = '_blank';
-    aLink.rel = 'noopener noreferrer';
-
-    const gLink = el('a', 'popup-link', 'Google Maps');
-    gLink.href = safeHttpsUrl(stop.mapsUrl) || buildGoogleMapsUrl(stop.name, city.name);
-    gLink.target = '_blank';
-    gLink.rel = 'noopener noreferrer';
-
-    links.appendChild(aLink);
-    links.appendChild(gLink);
-    box.appendChild(links);
-    return box;
-  }
-
-  let currentBoundsCoords = [];
-
-  function renderMap(city, day) {
-    const { shortLabel } = splitDayLabel(day ? day.label : '');
-    document.getElementById('map-title').textContent = shortLabel ? `${shortLabel} Route` : 'Route Map';
-    const fallback = document.getElementById('map-fallback');
-
-    ensureMap();
-
-    if (typeof window.L === 'undefined') {
-      fallback.textContent = 'Interactive map library unavailable offline. Apple and Google Maps links remain active.';
-      fallback.classList.remove('hidden');
-      return;
-    }
-
-    // If map container is currently hidden (e.g. mobile Plan tab), defer Leaflet drawing until Map tab is opened
-    if (!state.map) {
-      fallback.classList.add('hidden');
-      return;
-    }
-
-    state.markersLayer.clearLayers();
-    state.polylineLayer.clearLayers();
-    state.markersByKey.clear();
-    currentBoundsCoords = [];
-
-    if (!city || !day) {
-      fallback.classList.remove('hidden');
-      renderSelectedDock(null, null, null);
-      return;
-    }
-
-    const dayStops = day.stops || [];
-    const shown = filteredStops(day);
-    let selectedStopObj = null;
-
-    shown.forEach((stop) => {
-      const key = stopKey(city.name, day.label, stop);
-      if (state.selectedStopKey === key) {
-        selectedStopObj = stop;
-      }
-      if (typeof stop.lat !== 'number' || typeof stop.lng !== 'number' || !Number.isFinite(stop.lat) || !Number.isFinite(stop.lng)) {
-        return;
-      }
-      const dayIdx = dayStops.indexOf(stop);
-      const displayNum = dayIdx >= 0 ? dayIdx + 1 : 1;
-      const isSelected = state.selectedStopKey === key;
-      const pinClass =
-        stop.tier === '#1 Must'
-          ? ' must'
-          : stop.tier === 'Cutoff'
-            ? ' cutoff'
-            : '';
-      const pinEl = el(
-        'div',
-        'cf-pin' + pinClass + (isSelected ? ' selected' : ''),
-        String(displayNum)
-      );
-
-      const icon = window.L.divIcon({
-        className: '',
-        html: pinEl,
-        iconSize: [30, 30],
-        iconAnchor: [15, 15],
-        popupAnchor: [0, -16],
-      });
-
-      const marker = window.L.marker([stop.lat, stop.lng], {
-        icon,
-        zIndexOffset: isSelected ? 1000 : displayNum,
-      });
-      marker.bindPopup(buildPopupElement(city, stop));
-      marker.on('click', () => {
-        state.selectedStopKey = key;
-        renderSelectedDock(city, day, stop);
-        highlightSelectedCard(key);
-      });
-      marker.addTo(state.markersLayer);
-      state.markersByKey.set(key, { marker, stop });
-      currentBoundsCoords.push([stop.lat, stop.lng]);
-    });
-
-    if (currentBoundsCoords.length >= 2) {
-      window.L.polyline(currentBoundsCoords, {
-        color: '#FFFFFF',
-        weight: 8,
-        opacity: 0.9,
-        className: 'route-casing',
-        lineCap: 'round',
-        lineJoin: 'round',
-      }).addTo(state.polylineLayer);
-      window.L.polyline(currentBoundsCoords, {
-        color: '#4F46E5',
-        weight: 4,
-        opacity: 0.9,
-        lineCap: 'round',
-        lineJoin: 'round',
-      }).addTo(state.polylineLayer);
-    }
-
-    if (currentBoundsCoords.length) {
-      fallback.classList.add('hidden');
-      fitMapToBounds();
-    } else {
-      fallback.textContent = 'No stops with coordinates for this view yet.';
-      fallback.classList.remove('hidden');
-    }
-    renderSelectedDock(city, day, selectedStopObj || shown[0] || null);
+    layer.addTo(m);
+    mapState.tileLayer = layer;
+    mapState.tileDark = dark;
   }
 
   function fitMapToBounds() {
-    if (!state.map || !currentBoundsCoords.length) return;
-    const container = document.getElementById('map');
+    const m = mapState.map;
+    if (!m || !mapState.coords.length) return;
+    const container = $('map');
     if (!container || container.offsetWidth === 0 || container.offsetHeight === 0) return;
-    if (currentBoundsCoords.length === 1) {
-      state.map.setView(currentBoundsCoords[0], 14);
-    } else {
-      state.map.fitBounds(currentBoundsCoords, { padding: [36, 36], maxZoom: 15 });
-    }
+    const wide = S.wide.peek();
+    const pad = wide ? { paddingTopLeft: [48, 72], paddingBottomRight: [48, 120] } : { paddingTopLeft: [36, 72], paddingBottomRight: [36, 210] };
+    if (mapState.coords.length === 1) m.setView(mapState.coords[0], 15);
+    else m.fitBounds(mapState.coords, Object.assign({ maxZoom: 15 }, pad));
+    mapState.fittedId = mapState.viewId;
   }
 
-  function highlightSelectedCard(key) {
-    document.querySelectorAll('.stop-card.selected').forEach((node) => node.classList.remove('selected'));
-    const items = document.querySelectorAll('.stop-item');
-    for (const item of items) {
-      if (item.dataset.stopKey === key) {
-        const card = item.querySelector('.stop-card');
-        if (card) card.classList.add('selected');
-        if (document.body.dataset.tab === 'plan' || window.innerWidth >= 820) {
-          item.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  function pinIcon(num, tc) {
+    const pin = h('div', { class: `cf-pin tier-${tc}` }, h('span', { class: 'cf-pin-head' }, h('span', { class: 'cf-pin-num' }, String(num))));
+    return window.L.divIcon({ className: 'cf-pin-host', html: pin, iconSize: [34, 42], iconAnchor: [17, 40] });
+  }
+
+  function viewMap() {
+    const mapEl = $('map');
+    const fallback = $('map-fallback');
+
+    // Create the Leaflet map the first time its pane is on screen.
+    effect(() => {
+      const visible = S.wide() || S.tab() === 'map';
+      if (!visible) return;
+      if (typeof window.L === 'undefined') {
+        setText(fallback, 'The map library could not load. Apple and Google Maps buttons still work.');
+        setHidden(fallback, false);
+        return;
+      }
+      requestAnimationFrame(() => {
+        if (!mapState.map) {
+          if (!mapEl.offsetWidth || !mapEl.offsetHeight) return;
+          const m = window.L.map(mapEl, { zoomControl: false, attributionControl: false }).setView([40.758, -73.9855], 12);
+          window.L.control.attribution({ position: 'bottomright', prefix: false }).addTo(m);
+          if (S.wide.peek()) window.L.control.zoom({ position: 'bottomright' }).addTo(m);
+          mapState.map = m;
+          mapState.routes = window.L.layerGroup().addTo(m);
+          mapState.markers = window.L.layerGroup().addTo(m);
+          mountTiles(isDark.peek());
+          S.mapReady.set(true);
+        } else {
+          mapState.map.invalidateSize();
+          if (mapState.fittedId !== mapState.viewId) fitMapToBounds();
         }
-        break;
+      });
+    });
+
+    effect(() => {
+      const dark = isDark();
+      if (S.mapReady() && mapState.tileDark !== dark) mountTiles(dark);
+    });
+
+    // Pins and route lines: rebuilt when the stops on screen change, not on selection.
+    effect(() => {
+      if (!S.mapReady()) return;
+      const c = city();
+      const d = day();
+      const all = dayStops();
+      const shown = shownStops();
+      const filter = activeFilter();
+      const m = mapState.map;
+      mapState.markers.clearLayers();
+      mapState.routes.clearLayers();
+      mapState.byKey.clear();
+      mapState.coords = [];
+      setText($('map-title'), d ? `${dayParts(d.label, activeDayIdx.peek()).subtitle || dayParts(d.label, 0).shortLabel}` : 'Route');
+      if (!c || !d) {
+        setText(fallback, 'No itinerary loaded yet.');
+        setHidden(fallback, false);
+        S.markersVersion.update((v) => v + 1);
+        return;
       }
-    }
+      const mapped = shown.filter(hasCoords);
+      mapped.forEach((stop) => {
+        const key = stopKey(c.name, d.label, stop);
+        const idx = all.indexOf(stop);
+        const num = idx >= 0 ? idx + 1 : 1;
+        const marker = window.L.marker([stop.lat, stop.lng], {
+          icon: pinIcon(num, tierClass(stop.tier)),
+          zIndexOffset: num,
+          title: stop.name,
+          riseOnHover: true,
+        });
+        marker.on('click', () => actions.selectStop(key, 'map'));
+        marker.addTo(mapState.markers);
+        mapState.byKey.set(key, { marker, stop, num });
+        mapState.coords.push([stop.lat, stop.lng]);
+      });
+      for (let i = 0; i < mapped.length - 1; i += 1) {
+        const a = mapped[i];
+        const b = mapped[i + 1];
+        const mode = hopMode(a.transitNext || '');
+        const pts = [[a.lat, a.lng], [b.lat, b.lng]];
+        window.L.polyline(pts, { className: 'route-casing', weight: 9, lineCap: 'round', lineJoin: 'round' }).addTo(mapState.routes);
+        window.L.polyline(pts, {
+          className: `route-line mode-${mode}`,
+          weight: mode === 'walk' ? 4.5 : 4,
+          dashArray: mode === 'walk' ? '1 9' : null,
+          lineCap: 'round',
+          lineJoin: 'round',
+        }).addTo(mapState.routes);
+      }
+      setText(fallback, 'No stops with a map location on this day yet.');
+      setHidden(fallback, mapped.length > 0);
+      mapState.viewId = `${c.name}|${d.label}|${filter}`;
+      if (mapState.fittedId !== mapState.viewId && m) {
+        requestAnimationFrame(() => {
+          m.invalidateSize();
+          fitMapToBounds();
+        });
+      }
+      S.markersVersion.update((v) => v + 1);
+    });
+
+    // Selection only restyles pins.
+    effect(() => {
+      S.markersVersion();
+      const sel = S.selectedKey();
+      mapState.byKey.forEach((entry, key) => {
+        const el = entry.marker.getElement();
+        const on = key === sel;
+        if (el) el.classList.toggle('is-selected', on);
+        entry.marker.setZIndexOffset(on ? 2000 : entry.num);
+      });
+    });
+
+    // Explicit focus requests pan and zoom; carousel swipes just pan. Each
+    // request is handled once, so rebuilding pins later never re-pans.
+    let handledFocus = 0;
+    effect(() => {
+      const f = S.mapFocus();
+      S.markersVersion();
+      if (!f || f.n === handledFocus || !S.mapReady()) return;
+      const entry = mapState.byKey.get(f.key);
+      if (!entry) return;
+      handledFocus = f.n;
+      requestAnimationFrame(() => {
+        const m = mapState.map;
+        m.invalidateSize();
+        const target = [entry.stop.lat, entry.stop.lng];
+        const zoom = f.zoom ? Math.max(m.getZoom(), 15) : m.getZoom();
+        if (S.reducedMotion.peek()) m.setView(target, zoom);
+        else m.flyTo(target, zoom, { duration: 0.6 });
+      });
+    });
   }
 
-  function focusStopOnMap(city, day, stop) {
-    const key = stopKey(city.name, day.label, stop);
-    state.selectedStopKey = key;
-    if (typeof stop.lat !== 'number' || typeof stop.lng !== 'number') {
-      showToast('No coordinates set for this stop yet');
-      return;
-    }
-    if (window.innerWidth < 820 && document.body.dataset.tab !== 'map') {
-      switchMobileTab('map', true);
-    }
-    requestAnimationFrame(() => {
-      syncTopbarHeightVar();
-      renderMap(city, day);
-      const entry = state.markersByKey.get(key);
-      if (state.map && entry) {
-        state.map.invalidateSize();
-        state.map.setView([stop.lat, stop.lng], 15, { animate: true });
-        entry.marker.openPopup();
+  function stopCardMini(stop, cityName) {
+    const details = detailsFor(stop, cityName);
+    const photo = details.photos[0];
+    const t = timeParts(stop.time);
+    return {
+      photo,
+      t,
+      tip: cleanQuickTip(stop.quickTip),
+      rating: details.google ? ratingValue(details.google.ratingText) : null,
+    };
+  }
+
+  function viewMapCards() {
+    const carousel = $('map-carousel');
+    let programmatic = false;
+    let settleTimer = null;
+
+    effect(() => {
+      const c = city();
+      const d = day();
+      const all = dayStops();
+      const mapped = shownStops().filter(hasCoords);
+      if (!c || !d) {
+        reconcile(carousel, [], () => '', () => null, () => {});
+        return;
       }
-      renderSelectedDock(city, day, stop);
-      highlightSelectedCard(key);
+      reconcile(
+        carousel,
+        mapped,
+        (stop) => stopKey(c.name, d.label, stop),
+        (stop, key) => {
+          const node = h('article', { class: 'map-card', dataset: { key } });
+          node.addEventListener('click', (e) => {
+            if (e.target.closest('a')) return;
+            actions.openStop(key);
+          });
+          return { node, sig: '' };
+        },
+        (rec, stop) => {
+          const idx = all.indexOf(stop);
+          const sig = `${stopSignature(stop)}|${idx}`;
+          if (sig === rec.sig) return;
+          rec.sig = sig;
+          const mini = stopCardMini(stop, c.name);
+          rec.node.className = `map-card tier-${tierClass(stop.tier)}`;
+          fill(rec.node,
+            h('div', { class: 'map-card-media' + (mini.photo ? '' : ' is-empty') },
+              mini.photo ? h('img', { src: mini.photo.url, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) : icon(tagIcon(stop.tag)),
+              h('span', { class: 'map-card-num' }, String(idx + 1))),
+            h('div', { class: 'map-card-text' },
+              h('span', { class: 'map-card-time' }, mini.t.start, mini.t.end ? `–${mini.t.end}` : '', mini.rating ? h('span', { class: 'map-card-rating' }, icon('star'), mini.rating.toFixed(1)) : null),
+              h('strong', { class: 'map-card-name' }, stop.name),
+              mini.tip ? h('span', { class: 'map-card-tip' }, mini.tip) : null),
+            externalLink('map-card-go', buildGoogleDirectionsUrl(null, stop, c.name, ''), [icon('directions')]));
+          rec.node.querySelector('.map-card-go').setAttribute('aria-label', `Directions to ${stop.name}`);
+        }
+      );
+    });
+
+    // Highlight and scroll to the selected card when selection came from elsewhere.
+    effect(() => {
+      const sel = S.selectedKey();
+      S.markersVersion();
+      let target = null;
+      Array.from(carousel.children).forEach((node) => {
+        const on = node.dataset.key === sel;
+        node.classList.toggle('is-active', on);
+        if (on) target = node;
+      });
+      if (target && selectSource !== 'carousel' && carousel.offsetParent) {
+        programmatic = true;
+        const left = target.offsetLeft - (carousel.clientWidth - target.offsetWidth) / 2;
+        carousel.scrollTo({ left, behavior: S.reducedMotion.peek() ? 'auto' : 'smooth' });
+        clearTimeout(settleTimer);
+        settleTimer = setTimeout(() => {
+          programmatic = false;
+        }, 600);
+      }
+    });
+
+    const pickCentered = () => {
+      if (programmatic) return;
+      const mid = carousel.scrollLeft + carousel.clientWidth / 2;
+      let best = null;
+      let bestDist = Infinity;
+      Array.from(carousel.children).forEach((node) => {
+        const dist = Math.abs(node.offsetLeft + node.offsetWidth / 2 - mid);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = node;
+        }
+      });
+      if (best && best.dataset.key !== S.selectedKey.peek()) {
+        batch(() => {
+          actions.selectStop(best.dataset.key, 'carousel');
+          S.mapFocus.set({ key: best.dataset.key, zoom: false, n: (focusSeq += 1) });
+        });
+      }
+    };
+    let scrollTimer = null;
+    carousel.addEventListener('scroll', () => {
+      clearTimeout(scrollTimer);
+      scrollTimer = setTimeout(pickCentered, 140);
+    }, { passive: true });
+  }
+
+  function viewDock() {
+    const dock = $('selected-dock');
+    effect(() => {
+      const c = city();
+      const d = day();
+      const shown = shownStops();
+      const sel = S.selectedKey();
+      if (!c || !d || !shown.length) {
+        setHidden(dock, true);
+        return;
+      }
+      const stop = shown.find((s) => stopKey(c.name, d.label, s) === sel) || shown.find(hasCoords) || shown[0];
+      const key = stopKey(c.name, d.label, stop);
+      const mini = stopCardMini(stop, c.name);
+      const num = dayStops().indexOf(stop) + 1;
+      dock.className = `selected-dock tier-${tierClass(stop.tier)}`;
+      fill(dock,
+        h('div', { class: 'dock-media' + (mini.photo ? '' : ' is-empty') },
+          mini.photo ? h('img', { src: mini.photo.url, alt: '', referrerpolicy: 'no-referrer' }) : icon(tagIcon(stop.tag)),
+          h('span', { class: 'map-card-num' }, String(num))),
+        h('div', { class: 'dock-text' },
+          h('span', { class: 'map-card-time' }, mini.t.start, mini.t.end ? `–${mini.t.end}` : '', mini.rating ? h('span', { class: 'map-card-rating' }, icon('star'), mini.rating.toFixed(1)) : null),
+          h('strong', { class: 'dock-name' }, stop.name),
+          mini.tip ? h('span', { class: 'dock-tip' }, mini.tip) : null),
+        h('div', { class: 'dock-actions' },
+          h('button', { class: 'btn btn-soft btn-sm', type: 'button', onClick: () => actions.openStop(key) }, 'Details'),
+          externalLink('btn btn-soft btn-sm', placeUrl(stop, c.name), [icon('pin'), 'Google']),
+          externalLink('btn btn-primary btn-sm', buildGoogleDirectionsUrl(null, stop, c.name, ''), [icon('directions'), 'Directions'])));
+      setHidden(dock, false);
     });
   }
 
   function syncTopbarHeightVar() {
-    const topbar = document.getElementById('topbar');
+    const topbar = $('topbar');
     if (topbar) {
-      const h = Math.ceil(topbar.getBoundingClientRect().height);
-      if (h > 0) {
-        document.documentElement.style.setProperty('--topbar-h', `${h}px`);
-      }
+      const hgt = Math.ceil(topbar.getBoundingClientRect().height);
+      if (hgt > 0) document.documentElement.style.setProperty('--topbar-h', `${hgt}px`);
     }
   }
 
-  function render() {
-    const cities = (state.payload && state.payload.cities) || [];
-    const city = currentCity();
-    const day = currentDay(city);
-    renderTopBar(cities, city);
-    syncTopbarHeightVar();
-    renderTimeline(city, day);
-    renderInfoPane(city);
-    renderMap(city, day);
-    updateWeatherLinks();
-  }
 
-  function switchMobileTab(tab, skipAutoFit) {
-    document.body.dataset.tab = tab;
-    document.querySelectorAll('.nav-tab').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.target === tab);
-    });
-    if (tab === 'map') {
-      requestAnimationFrame(() => {
-        syncTopbarHeightVar();
-        const city = currentCity();
-        const day = currentDay(city);
-        renderMap(city, day);
-        if (state.map) {
-          state.map.invalidateSize();
-          if (!skipAutoFit) fitMapToBounds();
-        }
-      });
-    }
-  }
+  /* =====================================================================
+   * Smart Add Place (state in one signal, rendered by effects)
+   * ===================================================================== */
 
-  /* Smart Add Place */
-  const place = { results: [], details: null, plan: null, choice: 0, busy: false };
+  const place = signal({ phase: 'idle', results: [], picked: -1, details: null, plan: null, choice: 0, note: '', adding: false }, { equals: false });
+  const patchPlace = (patch) => place.set(Object.assign({}, place.peek(), patch));
 
-  function cityCentroid(city) {
-    const pts = (city.days || []).flatMap((d) => d.stops || []).filter((s) => typeof s.lat === 'number' && typeof s.lng === 'number');
+  function cityCentroid(c) {
+    const pts = (c.days || []).flatMap((d) => d.stops || []).filter(hasCoords);
     if (!pts.length) return null;
     return {
       lat: pts.reduce((a, s) => a + s.lat, 0) / pts.length,
@@ -2574,344 +3578,277 @@
     };
   }
 
-  function setPlaceNote(text) {
-    document.getElementById('place-source-note').textContent = text || '';
-  }
-
-  function resetPlacePlan() {
-    place.details = null;
-    place.plan = null;
-    place.choice = 0;
-    document.getElementById('place-plan').classList.add('hidden');
-    document.getElementById('place-add-btn').disabled = true;
-  }
-
   function openPlaceModal() {
-    const city = currentCity();
-    if (!city) {
-      showToast('Load or select a city first');
+    const c = city.peek();
+    if (!c) {
+      showToast('Load or select a city first', 'info');
       return;
     }
-    place.results = [];
-    resetPlacePlan();
-    clearNode(document.getElementById('place-results'));
-    document.getElementById('place-query').value = '';
-    setPlaceNote(
-      window.PlaceLookup && PlaceLookup.getKey()
-        ? `Searching Google near ${city.name}`
-        : `Searching OpenStreetMap near ${city.name}. Add a Google key in settings for ratings and photos.`
-    );
-    document.getElementById('place-modal-backdrop').classList.remove('hidden');
-    setTimeout(() => document.getElementById('place-query').focus(), 60);
-  }
-
-  function closePlaceModal() {
-    document.getElementById('place-modal-backdrop').classList.add('hidden');
+    $('place-query').value = '';
+    place.set({
+      phase: 'idle',
+      results: [],
+      picked: -1,
+      details: null,
+      plan: null,
+      choice: 0,
+      adding: false,
+      note: window.PlaceLookup && PlaceLookup.getKey()
+        ? `Searching Google near ${cityLabel(c.name)}`
+        : `Searching OpenStreetMap near ${cityLabel(c.name)}. Add a Google key in Settings for ratings and photos.`,
+    });
+    actions.openModal('place');
+    setTimeout(() => $('place-query').focus(), 80);
   }
 
   async function runPlaceSearch() {
-    const city = currentCity();
-    const q = document.getElementById('place-query').value.trim();
-    if (!city || !q || place.busy) return;
-    place.busy = true;
-    resetPlacePlan();
-    const list = document.getElementById('place-results');
-    clearNode(list);
-    list.appendChild(el('li', 'place-loading', 'Searching...'));
+    const c = city.peek();
+    const q = $('place-query').value.trim();
+    if (!c || !q || place.peek().phase === 'searching') return;
+    patchPlace({ phase: 'searching', results: [], picked: -1, details: null, plan: null, choice: 0 });
     try {
-      const bias = cityCentroid(city);
-      const res = await PlaceLookup.search(/\b(in|near)\b/i.test(q) ? q : `${q} ${city.name}`, bias);
-      place.results = res.results.filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lng));
-      setPlaceNote(res.warning || `Results from ${res.source}`);
-      clearNode(list);
-      if (!place.results.length) {
-        list.appendChild(el('li', 'place-loading', 'No match. Try adding the street or neighbourhood.'));
-        return;
-      }
-      place.results.forEach((r, i) => {
-        const li = el('li');
-        const btn = el('button', 'place-result');
-        btn.type = 'button';
-        btn.appendChild(el('span', 'place-result-name', r.name));
-        btn.appendChild(el('span', 'place-result-meta', [r.typeLabel, r.address].filter(Boolean).join(' · ')));
-        btn.addEventListener('click', () => pickPlaceResult(i));
-        li.appendChild(btn);
-        list.appendChild(li);
-      });
-      if (place.results.length === 1) pickPlaceResult(0);
+      const res = await PlaceLookup.search(/\b(in|near)\b/i.test(q) ? q : `${q} ${cityLabel(c.name)}`, cityCentroid(c));
+      const results = res.results.filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lng));
+      patchPlace({ phase: results.length ? 'results' : 'empty', results, note: res.warning || `Results from ${res.source}` });
+      if (results.length === 1) pickPlaceResult(0);
     } catch (err) {
-      clearNode(list);
-      list.appendChild(el('li', 'place-loading', `Search failed: ${err.message || err}`));
-    } finally {
-      place.busy = false;
+      patchPlace({ phase: 'error', note: `Search failed: ${err.message || err}` });
     }
   }
 
   async function pickPlaceResult(i) {
-    const city = currentCity();
-    const r = place.results[i];
-    if (!city || !r) return;
-    document.querySelectorAll('.place-result').forEach((b, j) => b.classList.toggle('selected', j === i));
-    setPlaceNote(`Planning ${r.name}...`);
+    const c = city.peek();
+    const r = place.peek().results[i];
+    if (!c || !r) return;
+    patchPlace({ picked: i, phase: 'planning', note: `Planning ${r.name}…`, details: null, plan: null });
     try {
       const details = await PlaceLookup.details(r);
       const profile = PlacePlanner.profileForTypes(details.types);
-      const plan = PlacePlanner.planPlacement(
-        city.days || [],
-        { lat: details.lat, lng: details.lng, hours: details.hours, profile },
-        new Date()
-      );
-      place.details = details;
-      place.plan = plan;
-      place.choice = 0;
-      setPlaceNote(`Details from ${details.source}`);
-      renderPlacePlan();
+      const plan = PlacePlanner.planPlacement(c.days || [], { lat: details.lat, lng: details.lng, hours: details.hours, profile }, new Date());
+      patchPlace({ phase: 'planned', details, plan, choice: 0, note: `Details from ${details.source}` });
     } catch (err) {
-      setPlaceNote(`Could not load details: ${err.message || err}`);
+      patchPlace({ phase: 'results', note: `Could not load details: ${err.message || err}` });
     }
   }
 
-  function renderPlacePlan() {
-    const city = currentCity();
-    const d = place.details;
-    const opts = (place.plan && place.plan.options) || [];
-    const wrap = document.getElementById('place-plan');
-    const preview = document.getElementById('place-preview');
-    const optionsEl = document.getElementById('place-options');
-    const reasons = document.getElementById('place-reasons');
-    clearNode(preview);
-    clearNode(optionsEl);
-    clearNode(reasons);
-    wrap.classList.remove('hidden');
+  function viewPlaceModal() {
+    const resultsEl = $('place-results');
+    effect(() => {
+      const st = place();
+      setText($('place-source-note'), st.note);
+      if (st.phase === 'searching') {
+        fill(resultsEl, h('li', { class: 'place-status' }, h('span', { class: 'spinner' }), 'Searching…'));
+      } else if (st.phase === 'empty') {
+        fill(resultsEl, h('li', { class: 'place-status' }, 'No match. Try adding the street or neighbourhood.'));
+      } else if (st.phase === 'error') {
+        fill(resultsEl, h('li', { class: 'place-status tone-err' }, st.note));
+      } else {
+        fill(resultsEl, ...st.results.map((r, i) =>
+          h('li', {}, h('button', { class: 'place-result' + (i === st.picked ? ' selected' : ''), type: 'button', onClick: () => pickPlaceResult(i) },
+            h('span', { class: 'place-result-icon' }, icon('pin')),
+            h('span', { class: 'place-result-text' }, h('strong', {}, r.name), h('span', {}, [r.typeLabel, r.address].filter(Boolean).join(' · '))),
+            i === st.picked && st.phase === 'planning' ? h('span', { class: 'spinner' }) : icon('chevron-right', 'place-result-chevron')))));
+      }
 
-    const head = el('div', 'place-preview-head');
-    const photo = d.photos && d.photos[0];
-    if (photo) {
-      const img = el('img', 'place-preview-img');
-      img.src = photo.url;
-      img.alt = '';
-      img.referrerPolicy = 'no-referrer';
-      head.appendChild(img);
-    }
-    const txt = el('div', 'place-preview-text');
-    txt.appendChild(el('strong', '', d.name));
-    const meta = [];
-    if (typeof d.rating === 'number') meta.push(`${d.rating.toFixed(1)}★${d.ratingCount ? ` (${d.ratingCount.toLocaleString('en-US')})` : ''}`);
-    if (d.typeLabel) meta.push(d.typeLabel);
-    if (meta.length) txt.appendChild(el('span', 'place-preview-meta', meta.join(' · ')));
-    if (d.address) txt.appendChild(el('span', 'place-preview-meta', d.address));
-    head.appendChild(txt);
-    preview.appendChild(head);
+      const planEl = $('place-plan');
+      const addBtn = $('place-add-btn');
+      const d = st.details;
+      if (!d || !st.plan) {
+        setHidden(planEl, true);
+        addBtn.disabled = true;
+        return;
+      }
+      setHidden(planEl, false);
+      const photo = d.photos && d.photos[0];
+      const meta = [];
+      if (typeof d.rating === 'number') meta.push(h('span', { class: 'meta-rating' }, icon('star'), d.rating.toFixed(1), d.ratingCount ? h('span', { class: 'meta-muted' }, `(${d.ratingCount.toLocaleString('en-US')})`) : null));
+      if (d.typeLabel) meta.push(h('span', {}, d.typeLabel));
+      fill($('place-preview'),
+        h('div', { class: 'place-preview-media' + (photo ? '' : ' is-empty') }, photo ? h('img', { src: photo.url, alt: '', referrerpolicy: 'no-referrer' }) : icon('image')),
+        h('div', { class: 'place-preview-text' }, h('strong', {}, d.name), meta.length ? h('span', { class: 'place-preview-meta' }, meta) : null, d.address ? h('span', { class: 'place-preview-addr' }, d.address) : null));
 
-    if (!opts.length) {
-      const skipped = (place.plan.skippedDays || []).map((s) => `${splitDayLabel(s.label).shortLabel}: ${s.reason}`);
-      reasons.appendChild(el('li', '', 'No open slot found on the remaining days.'));
-      skipped.forEach((t) => reasons.appendChild(el('li', '', t)));
-      document.getElementById('place-add-btn').disabled = true;
-      return;
-    }
-
-    opts.slice(0, 3).forEach((o, i) => {
-      const b = el('button', `place-option${i === place.choice ? ' selected' : ''}`);
-      b.type = 'button';
-      b.setAttribute('role', 'radio');
-      b.setAttribute('aria-checked', i === place.choice ? 'true' : 'false');
-      b.appendChild(el('span', 'place-option-day', i === 0 ? `Best · ${splitDayLabel(o.dayLabel).shortLabel.split(' ').slice(0, 2).join(' ')}` : splitDayLabel(o.dayLabel).shortLabel));
-      b.appendChild(el('span', 'place-option-time', o.time));
-      b.addEventListener('click', () => {
-        place.choice = i;
-        renderPlacePlan();
-      });
-      optionsEl.appendChild(b);
+      const opts = st.plan.options || [];
+      const reasons = $('place-reasons');
+      if (!opts.length) {
+        fill($('place-options'));
+        fill(reasons, h('li', { class: 'tone-err' }, icon('alert'), 'No open slot on the remaining days.'),
+          ...(st.plan.skippedDays || []).map((s) => h('li', {}, icon('x'), `${splitDayLabel(s.label).shortLabel}: ${s.reason}`)));
+        addBtn.disabled = true;
+        return;
+      }
+      fill($('place-options'), ...opts.slice(0, 3).map((o, i) =>
+        h('button', { class: 'place-option' + (i === st.choice ? ' selected' : ''), type: 'button', role: 'radio', 'aria-checked': String(i === st.choice), onClick: () => patchPlace({ choice: i }) },
+          i === 0 ? h('span', { class: 'place-option-best' }, icon('sparkle'), 'Best fit') : null,
+          h('span', { class: 'place-option-day' }, splitDayLabel(o.dayLabel).shortLabel),
+          h('span', { class: 'place-option-time' }, o.time))));
+      const chosen = opts[st.choice] || opts[0];
+      fill(reasons, ...chosen.reasons.map((t) => h('li', {}, icon('check'), t)),
+        mode.peek() === 'demo' ? h('li', { class: 'muted' }, icon('lock'), 'Demo mode: saved in this browser only.') : null);
+      addBtn.disabled = st.adding;
     });
-    const chosen = opts[place.choice];
-    chosen.reasons.forEach((t) => reasons.appendChild(el('li', '', t)));
-    if (city && !(state.config.apiUrl || state.bundleKey)) {
-      reasons.appendChild(el('li', 'muted', 'Demo mode: saved in this browser only.'));
-    }
-    document.getElementById('place-add-btn').disabled = false;
   }
 
   async function addPlannedPlace() {
-    const city = currentCity();
-    const opts = (place.plan && place.plan.options) || [];
-    const o = opts[place.choice];
-    if (!city || !o || !place.details) return;
-    const stop = PlacePlanner.buildStop(place.details, o, city.name);
-    const prevTransit = o.prevStop && o.travelIn && o.travelIn.label ? `${o.travelIn.label} to ${place.details.name}` : '';
-    const addBtn = document.getElementById('place-add-btn');
-    addBtn.disabled = true;
+    const c = city.peek();
+    const st = place.peek();
+    const opts = (st.plan && st.plan.options) || [];
+    const o = opts[st.choice];
+    if (!c || !o || !st.details) return;
+    const stop = PlacePlanner.buildStop(st.details, o, c.name);
+    const prevTransit = o.prevStop && o.travelIn && o.travelIn.label ? `${o.travelIn.label} to ${st.details.name}` : '';
+    patchPlace({ adding: true });
     try {
-      if (state.config.apiUrl) {
+      if (S.config.peek().apiUrl) {
         // Apps Script backend knows add/edit only: add the stop, then move later stops
-        await postMutation(Object.assign({ action: 'add', city: city.name, day: o.dayLabel }, stop));
+        await postMutation(Object.assign({ action: 'add', city: c.name, day: o.dayLabel }, stop));
         for (const sh of o.shifts) {
-          const freshDay = ((currentCity() || city).days || []).find((d) => d.label === o.dayLabel);
+          const freshDay = (((city.peek() || c).days) || []).find((d) => d.label === o.dayLabel);
           const s = freshDay && (freshDay.stops || []).find((x) => x.row === sh.row);
           if (!s) continue;
           await postMutation({
-            action: 'edit', city: city.name, day: o.dayLabel, row: s.row, time: sh.to, name: s.name,
+            action: 'edit', city: c.name, day: o.dayLabel, row: s.row, time: sh.to, name: s.name,
             quickTip: s.quickTip, tier: s.tier, tag: s.tag, fullNotes: s.fullNotes, transitNext: s.transitNext,
             lat: s.lat, lng: s.lng, mapsUrl: s.mapsUrl,
           });
         }
       } else {
         await postMutation({
-          action: 'smartAdd', city: city.name, day: o.dayLabel, insertIndex: o.insertIndex,
+          action: 'smartAdd', city: c.name, day: o.dayLabel, insertIndex: o.insertIndex,
           stop, shifts: o.shifts, prevTransit,
         });
       }
-      state.selectedDayIdx = Math.max(0, (currentCity().days || []).findIndex((d) => d.label === o.dayLabel));
-      render();
-      closePlaceModal();
-      showToast(`Added ${place.details.name} · ${splitDayLabel(o.dayLabel).shortLabel} ${o.time}`);
+      batch(() => {
+        dayPickedByUser = true;
+        S.dayIdx.set(Math.max(0, ((city.peek() || c).days || []).findIndex((d) => d.label === o.dayLabel)));
+        S.filter.set('All');
+        actions.closeModal();
+      });
+      showToast(`Added ${st.details.name} · ${splitDayLabel(o.dayLabel).shortLabel} ${o.time}`);
     } catch (err) {
-      addBtn.disabled = false;
+      patchPlace({ adding: false });
       showToast(`Could not add: ${err.message || err}`);
     }
   }
 
   function wirePlaceModal() {
-    document.getElementById('place-search-form').addEventListener('submit', (e) => {
+    $('place-search-form').addEventListener('submit', (e) => {
       e.preventDefault();
       runPlaceSearch();
     });
-    document.getElementById('close-place-modal').addEventListener('click', closePlaceModal);
-    document.getElementById('place-modal-backdrop').addEventListener('click', (e) => {
-      if (e.target.id === 'place-modal-backdrop') closePlaceModal();
+    $('close-place-modal').addEventListener('click', actions.closeModal);
+    $('place-add-btn').addEventListener('click', addPlannedPlace);
+    $('place-manual-btn').addEventListener('click', () => {
+      const q = $('place-query').value.trim();
+      openStopModal(city.peek(), day.peek(), null);
+      if (q) $('field-name').value = q;
     });
-    document.getElementById('place-add-btn').addEventListener('click', addPlannedPlace);
-    document.getElementById('place-manual-btn').addEventListener('click', () => {
-      closePlaceModal();
-      const city = currentCity();
-      openStopModal(city, currentDay(city), null);
-      const q = document.getElementById('place-query').value.trim();
-      if (q) document.getElementById('field-name').value = q;
-    });
-    const keyInput = document.getElementById('conn-places-key');
+    const keyInput = $('conn-places-key');
     if (keyInput) {
       keyInput.addEventListener('change', () => {
         PlaceLookup.setKey(keyInput.value.trim());
-        showToast(keyInput.value.trim() ? 'Google place search key saved in this browser' : 'Google key removed');
+        showToast(keyInput.value.trim() ? 'Google place search key saved in this browser' : 'Google key removed', 'info');
       });
     }
   }
 
-  /* Stop Modal */
-  function openStopModal(city, day, stop) {
-    if (!city) {
-      showToast('Load or select a city first');
+  /* =====================================================================
+   * Stop editor
+   * ===================================================================== */
+
+  let editing = null;
+  let deleteArmed = false;
+
+  function openStopModal(c, d, stop) {
+    if (!c) {
+      showToast('Load or select a city first', 'info');
       return;
     }
-    state.editingStop = stop ? { city, stop } : { city, stop: null };
-    state.deleteArmed = false;
-
-    const modal = document.getElementById('stop-modal-backdrop');
-    const title = document.getElementById('stop-modal-title');
-    const delBtn = document.getElementById('delete-stop-btn');
-    const dayOptions = document.getElementById('day-options');
-    clearNode(dayOptions);
-    (city.days || []).forEach((d) => {
-      const opt = document.createElement('option');
-      opt.value = d.label;
-      dayOptions.appendChild(opt);
-    });
-
-    const dayField = document.getElementById('field-day');
-    document.getElementById('field-city').value = city.name;
-    dayField.value = day ? day.label : ((city.days[0] && city.days[0].label) || 'Day 1');
-    dayField.readOnly = Boolean(stop && state.config.apiUrl);
-
+    editing = { city: c, stop: stop || null };
+    deleteArmed = false;
+    fill($('day-options'), ...(c.days || []).map((dd) => h('option', { value: dd.label })));
+    const dayField = $('field-day');
+    $('field-city').value = c.name;
+    dayField.value = d ? d.label : (c.days[0] && c.days[0].label) || 'Day 1';
+    dayField.readOnly = Boolean(stop && S.config.peek().apiUrl);
+    const delBtn = $('delete-stop-btn');
     if (stop) {
-      title.textContent = 'Edit Stop';
+      setText($('stop-modal-title'), 'Edit stop');
       const normalizedTier = stop.tier === '#2 High' ? '#2 Top' : stop.tier;
-      document.getElementById('field-time').value = stop.time || '';
-      document.getElementById('field-name').value = stop.name || '';
-      document.getElementById('field-tier').value = ['#1 Must', '#2 Top', '#3 Flex', 'Cutoff', 'Logistics'].includes(normalizedTier)
-        ? normalizedTier
-        : '#3 Flex';
-      document.getElementById('field-tag').value = stop.tag || '';
-      document.getElementById('field-transit').value = stop.transitNext || '';
-      document.getElementById('field-tip').value = stop.quickTip || '';
-      document.getElementById('field-notes').value = stop.fullNotes || '';
-      document.getElementById('field-lat').value = typeof stop.lat === 'number' ? String(stop.lat) : '';
-      document.getElementById('field-lng').value = typeof stop.lng === 'number' ? String(stop.lng) : '';
-      document.getElementById('field-maps-url').value = safeHttpsUrl(stop.mapsUrl);
-      delBtn.textContent = 'Delete';
-      delBtn.classList.remove('hidden');
+      $('field-time').value = stop.time || '';
+      $('field-name').value = stop.name || '';
+      $('field-tier').value = ['#1 Must', '#2 Top', '#3 Flex', 'Cutoff', 'Logistics'].includes(normalizedTier) ? normalizedTier : '#3 Flex';
+      $('field-tag').value = stop.tag || '';
+      $('field-transit').value = stop.transitNext || '';
+      $('field-tip').value = stop.quickTip || '';
+      $('field-notes').value = stop.fullNotes || '';
+      $('field-lat').value = typeof stop.lat === 'number' ? String(stop.lat) : '';
+      $('field-lng').value = typeof stop.lng === 'number' ? String(stop.lng) : '';
+      $('field-maps-url').value = safeHttpsUrl(stop.mapsUrl);
+      setText(delBtn, 'Delete');
+      setHidden(delBtn, false);
     } else {
-      title.textContent = 'Add Stop';
-      document.getElementById('field-time').value = 'Flex';
-      document.getElementById('field-name').value = '';
-      document.getElementById('field-tier').value = '#2 Top';
-      document.getElementById('field-tag').value = 'Food';
-      document.getElementById('field-transit').value = '';
-      document.getElementById('field-tip').value = '';
-      document.getElementById('field-notes').value = '';
-      document.getElementById('field-lat').value = '';
-      document.getElementById('field-lng').value = '';
-      document.getElementById('field-maps-url').value = '';
-      delBtn.classList.add('hidden');
+      setText($('stop-modal-title'), 'Add stop');
+      $('field-time').value = 'Flex';
+      $('field-name').value = '';
+      $('field-tier').value = '#2 Top';
+      $('field-tag').value = 'Food';
+      ['field-transit', 'field-tip', 'field-notes', 'field-lat', 'field-lng', 'field-maps-url'].forEach((id) => {
+        $(id).value = '';
+      });
+      setHidden(delBtn, true);
     }
-
-    modal.classList.remove('hidden');
+    actions.openModal('stop');
   }
 
   function closeStopModal() {
-    document.getElementById('stop-modal-backdrop').classList.add('hidden');
-    state.editingStop = null;
-    state.deleteArmed = false;
+    actions.closeModal();
+    editing = null;
+    deleteArmed = false;
   }
 
-  /* Connect & Share Modal */
-  function refreshShareBoxPreview() {
-    const apiUrl = safeHttpsUrl(document.getElementById('conn-api-url').value);
-    const key = document.getElementById('conn-access-key').value || '';
-    const box = document.getElementById('share-box');
-    const preview = document.getElementById('share-preview');
-    if (apiUrl) {
-      const urlObj = new URL(apiUrl);
-      preview.textContent = `${urlObj.origin}/.../exec (key ${key ? 'included in hash' : 'none'})`;
-      box.classList.remove('hidden');
-    } else {
-      box.classList.add('hidden');
-    }
-  }
+  /* =====================================================================
+   * Settings and sharing (form inputs mirrored into signals)
+   * ===================================================================== */
 
-  function refreshMagicBoxPreview() {
-    const rawKey = document.getElementById('conn-bundle-key').value.trim();
-    const valid = isValidBundleKey(rawKey);
-    const copyBtn = document.getElementById('copy-magic-link-btn');
-    const resetLocalBtn = document.getElementById('reset-bundle-local-btn');
-    const preview = document.getElementById('magic-preview');
-    copyBtn.classList.toggle('hidden', !valid);
-    resetLocalBtn.classList.toggle('hidden', !state.bundleKey);
-    if (valid) {
-      preview.textContent = `${window.location.origin}${window.location.pathname}#k=...(passkey ready; tap Copy to share)`;
-      preview.classList.remove('hidden');
-    } else {
-      preview.textContent = '';
-      preview.classList.add('hidden');
-    }
+  const connForm = { bundleKey: signal(''), apiUrl: signal(''), accessKey: signal('') };
+
+  function viewConnectModal() {
+    effect(() => {
+      const raw = connForm.bundleKey().trim();
+      const valid = isValidBundleKey(raw);
+      setHidden($('copy-magic-link-btn'), !valid);
+      setHidden($('reset-bundle-local-btn'), !S.bundleKey());
+      const preview = $('magic-preview');
+      setText(preview, valid ? `${window.location.origin}${window.location.pathname}#k=… (passkey ready, tap Copy to share)` : '');
+      setHidden(preview, !valid);
+    });
+    effect(() => {
+      const apiUrl = safeHttpsUrl(connForm.apiUrl());
+      const key = connForm.accessKey();
+      if (apiUrl) setText($('share-preview'), `${new URL(apiUrl).origin}/…/exec (key ${key ? 'included in link' : 'none'})`);
+      setHidden($('share-box'), !apiUrl);
+    });
+    effect(() => {
+      const m = mode();
+      setHidden($('reset-demo-btn'), m !== 'demo');
+      setHidden($('use-demo-btn'), m === 'demo');
+      setHidden($('disconnect-btn'), m === 'demo');
+    });
   }
 
   function openConnectModal() {
-    document.getElementById('conn-bundle-key').value = state.bundleKey || '';
-    document.getElementById('conn-api-url').value = state.config.apiUrl || '';
-    document.getElementById('conn-access-key').value = state.config.accessKey || '';
-    const placesKeyEl = document.getElementById('conn-places-key');
+    const prime = (id, sig, value) => {
+      $(id).value = value;
+      sig.set(value);
+    };
+    prime('conn-bundle-key', connForm.bundleKey, S.bundleKey.peek() || '');
+    prime('conn-api-url', connForm.apiUrl, S.config.peek().apiUrl || '');
+    prime('conn-access-key', connForm.accessKey, S.config.peek().accessKey || '');
+    const placesKeyEl = $('conn-places-key');
     if (placesKeyEl && window.PlaceLookup) placesKeyEl.value = PlaceLookup.getKey();
-    const detailsEl = document.getElementById('apps-script-details');
-    if (detailsEl) detailsEl.open = Boolean(state.config.apiUrl);
-    document.getElementById('reset-demo-btn').classList.toggle('hidden', Boolean(state.config.apiUrl || state.bundleKey));
-    document.getElementById('disconnect-btn').classList.toggle('hidden', !state.config.apiUrl && !state.bundleKey);
-    refreshMagicBoxPreview();
-    refreshShareBoxPreview();
-    document.getElementById('connect-modal-backdrop').classList.remove('hidden');
-  }
-
-  function closeConnectModal() {
-    document.getElementById('connect-modal-backdrop').classList.add('hidden');
+    const detailsEl = $('apps-script-details');
+    if (detailsEl) detailsEl.open = Boolean(S.config.peek().apiUrl);
+    actions.openModal('connect');
   }
 
   async function copyTextSafe(text) {
@@ -2940,102 +3877,114 @@
     return ok;
   }
 
+  function resetSelection() {
+    S.cityIdx.set(0);
+    S.dayIdx.set(0);
+    S.filter.set('All');
+    S.selectedKey.set(null);
+    S.expanded.set(new Set());
+    dayPickedByUser = false;
+  }
+
+  /* =====================================================================
+   * Event wiring: every handler calls an action or a data function
+   * ===================================================================== */
+
   function wireEvents() {
     document.querySelectorAll('.nav-tab').forEach((btn) => {
-      btn.addEventListener('click', () => switchMobileTab(btn.dataset.target));
+      btn.addEventListener('click', () => actions.setTab(btn.dataset.target));
     });
 
-    document.getElementById('sync-btn').addEventListener('click', () => {
-      if (state.config.apiUrl) {
-        fetchLivePayload(false);
-      } else if (state.bundleKey) {
-        fetchEncryptedBundle(false);
-      } else {
-        openConnectModal();
+    $('city-switch').addEventListener('click', () => {
+      if (cities.peek().length > 1) S.cityMenuOpen.update((v) => !v);
+    });
+
+    $('sync-btn').addEventListener('click', () => {
+      const m = mode.peek();
+      if (m === 'sheet') fetchLivePayload(false);
+      else if (m === 'bundle') fetchEncryptedBundle(false);
+      else openConnectModal();
+    });
+
+    $('fit-map-btn').addEventListener('click', fitMapToBounds);
+    $('connect-btn').addEventListener('click', openConnectModal);
+    $('info-connect-btn').addEventListener('click', openConnectModal);
+    $('info-share-btn').addEventListener('click', async () => {
+      const m = mode.peek();
+      if (m === 'sheet') {
+        const ok = await copyTextSafe(buildPartnerShareUrl(S.config.peek().apiUrl, S.config.peek().accessKey));
+        showToast(ok ? 'Partner link copied. Send it by iMessage or WhatsApp.' : 'Copy failed. Open Settings to copy it by hand.');
+      } else if (m === 'bundle') {
+        const ok = await copyTextSafe(buildMagicLinkUrl(S.bundleKey.peek()));
+        showToast(ok ? 'Magic link copied. Forward it by iMessage or WhatsApp.' : 'Copy failed. Open Settings to copy it by hand.');
       }
     });
 
-    document.getElementById('fit-map-btn').addEventListener('click', fitMapToBounds);
-    document.getElementById('connect-btn').addEventListener('click', openConnectModal);
-    document.getElementById('info-connect-btn').addEventListener('click', openConnectModal);
-    document.getElementById('info-share-btn').addEventListener('click', async () => {
-      if (state.config.apiUrl) {
-        const ok = await copyTextSafe(buildPartnerShareUrl(state.config.apiUrl, state.config.accessKey));
-        showToast(ok ? 'Partner link copied! Send it via iMessage/WhatsApp.' : 'Copy failed; open settings to inspect');
-      } else if (state.bundleKey) {
-        const ok = await copyTextSafe(buildMagicLinkUrl(state.bundleKey));
-        showToast(ok ? '1-tap magic link copied! Forward it via iMessage/WhatsApp.' : 'Copy failed; open settings to inspect');
-      }
-    });
-
-    const triggerAddStop = () => {
-      openPlaceModal();
-    };
     wirePlaceModal();
-    document.getElementById('add-stop-header-btn').addEventListener('click', triggerAddStop);
+    $('add-stop-header-btn').addEventListener('click', openPlaceModal);
 
-    const sortTimeBtn = document.getElementById('sort-time-btn');
-    if (sortTimeBtn) {
-      sortTimeBtn.addEventListener('click', async () => {
-        const city = currentCity();
-        const day = currentDay(city);
-        if (!city || !day) return;
-        if (state.config.apiUrl) {
-          day.stops = sortStopsChronologically(day.stops);
-          render();
-          showToast('Sorted by time');
-        } else {
-          await postMutation({ action: 'sort', city: city.name, day: day.label }).catch(() => {});
-          showToast('Sorted by time');
+    $('sort-time-btn').addEventListener('click', async () => {
+      const c = city.peek();
+      const d = day.peek();
+      if (!c || !d) return;
+      if (S.config.peek().apiUrl) {
+        d.stops = sortStopsChronologically(d.stops);
+        S.payload.set(S.payload.peek());
+      } else {
+        await postMutation({ action: 'sort', city: c.name, day: d.label }).catch(() => {});
+      }
+      showToast('Sorted by time');
+    });
+
+    // Close sheets by tapping the dimmed backdrop
+    Object.values(MODALS).forEach((id) => {
+      $(id).addEventListener('click', (e) => {
+        if (e.target.id === id) {
+          if (id === 'stop-modal-backdrop') closeStopModal();
+          else actions.closeModal();
         }
       });
-    }
-
-    document.getElementById('close-stop-modal').addEventListener('click', closeStopModal);
-    document.getElementById('cancel-stop-btn').addEventListener('click', closeStopModal);
-    document.getElementById('stop-modal-backdrop').addEventListener('click', (e) => {
-      if (e.target.id === 'stop-modal-backdrop') closeStopModal();
     });
+    $('close-stop-modal').addEventListener('click', closeStopModal);
+    $('cancel-stop-btn').addEventListener('click', closeStopModal);
+    $('close-connect-modal').addEventListener('click', actions.closeModal);
 
-    document.getElementById('stop-form').addEventListener('submit', async (e) => {
+    $('stop-form').addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (!state.editingStop) return;
-      const { city, stop } = state.editingStop;
-      const dayVal = document.getElementById('field-day').value.trim();
-      const nameVal = document.getElementById('field-name').value.trim();
+      if (!editing) return;
+      const { city: c, stop } = editing;
+      const dayVal = $('field-day').value.trim();
+      const nameVal = $('field-name').value.trim();
       if (!dayVal || !nameVal) {
-        showToast('Day and Place Name are required');
+        showToast('Day and place name are required', 'err');
         return;
       }
-
       let latVal;
       let lngVal;
       try {
-        latVal = parseOptionalCoord(document.getElementById('field-lat').value, -90, 90);
-        lngVal = parseOptionalCoord(document.getElementById('field-lng').value, -180, 180);
+        latVal = parseOptionalCoord($('field-lat').value, -90, 90);
+        lngVal = parseOptionalCoord($('field-lng').value, -180, 180);
       } catch (err) {
-        showToast(err.message);
+        showToast(err.message, 'err');
         return;
       }
-
-      const rawMapsUrl = document.getElementById('field-maps-url').value.trim();
+      const rawMapsUrl = $('field-maps-url').value.trim();
       const mapsUrl = rawMapsUrl ? safeHttpsUrl(rawMapsUrl) : '';
       if (rawMapsUrl && !mapsUrl) {
-        showToast('Maps URL must start with https://');
+        showToast('Maps URL must start with https://', 'err');
         return;
       }
-
       const body = {
         action: stop ? 'edit' : 'add',
-        city: city.name,
+        city: c.name,
         day: dayVal,
-        time: document.getElementById('field-time').value.trim() || 'Flex',
+        time: $('field-time').value.trim() || 'Flex',
         name: nameVal,
-        tier: document.getElementById('field-tier').value,
-        tag: document.getElementById('field-tag').value.trim() || 'Shops',
-        transitNext: document.getElementById('field-transit').value.trim(),
-        quickTip: document.getElementById('field-tip').value.trim(),
-        fullNotes: document.getElementById('field-notes').value.trim(),
+        tier: $('field-tier').value,
+        tag: $('field-tag').value.trim() || 'Shops',
+        transitNext: $('field-transit').value.trim(),
+        quickTip: $('field-tip').value.trim(),
+        fullNotes: $('field-notes').value.trim(),
         lat: latVal,
         lng: lngVal,
         mapsUrl,
@@ -3044,7 +3993,6 @@
         body.row = stop.row;
         body.expectedName = stop.name;
       }
-
       try {
         await postMutation(body);
         closeStopModal();
@@ -3054,187 +4002,168 @@
       }
     });
 
-    document.getElementById('delete-stop-btn').addEventListener('click', async () => {
-      if (!state.editingStop || !state.editingStop.stop) return;
-      const btn = document.getElementById('delete-stop-btn');
-      if (!state.deleteArmed) {
-        state.deleteArmed = true;
-        btn.textContent = 'Confirm delete?';
+    $('delete-stop-btn').addEventListener('click', async () => {
+      if (!editing || !editing.stop) return;
+      const btn = $('delete-stop-btn');
+      if (!deleteArmed) {
+        deleteArmed = true;
+        setText(btn, 'Tap again to delete');
         return;
       }
-      const { city, stop } = state.editingStop;
+      const { city: c, stop } = editing;
       try {
-        await postMutation({
-          action: 'delete',
-          city: city.name,
-          row: stop.row,
-          expectedName: stop.name,
-        });
+        await postMutation({ action: 'delete', city: c.name, row: stop.row, expectedName: stop.name });
         closeStopModal();
         showToast('Stop deleted');
       } catch (_err) {
-        state.deleteArmed = false;
-        btn.textContent = 'Delete';
+        deleteArmed = false;
+        setText(btn, 'Delete');
       }
     });
 
-    document.getElementById('close-connect-modal').addEventListener('click', closeConnectModal);
-    document.getElementById('connect-modal-backdrop').addEventListener('click', (e) => {
-      if (e.target.id === 'connect-modal-backdrop') closeConnectModal();
+    [['conn-bundle-key', connForm.bundleKey], ['conn-api-url', connForm.apiUrl], ['conn-access-key', connForm.accessKey]].forEach(([id, sig]) => {
+      $(id).addEventListener('input', (e) => sig.set(e.target.value));
     });
-    document.getElementById('conn-bundle-key').addEventListener('input', refreshMagicBoxPreview);
-    document.getElementById('conn-api-url').addEventListener('input', refreshShareBoxPreview);
-    document.getElementById('conn-access-key').addEventListener('input', refreshShareBoxPreview);
 
-    document.getElementById('unlock-bundle-btn').addEventListener('click', async () => {
-      const key = document.getElementById('conn-bundle-key').value.trim();
+    $('unlock-bundle-btn').addEventListener('click', async () => {
+      const key = $('conn-bundle-key').value.trim();
       if (!isValidBundleKey(key)) {
-        showToast('Enter a valid passkey or use your 1-tap magic link');
+        showToast('Enter a valid passkey or use your magic link', 'err');
         return;
       }
-      saveStoredBundleKey(key);
-      saveStoredConfig('', '');
-      state.payload = null;
-      state.selectedCityIdx = 0;
-      state.selectedDayIdx = 0;
-      state.dayPickedByUser = false;
-      closeConnectModal();
+      batch(() => {
+        saveStoredBundleKey(key);
+        saveStoredConfig('', '');
+        resetSelection();
+        actions.closeModal();
+      });
       await fetchEncryptedBundle(false);
     });
 
-    document.getElementById('copy-magic-link-btn').addEventListener('click', async () => {
-      const key = document.getElementById('conn-bundle-key').value.trim();
+    $('copy-magic-link-btn').addEventListener('click', async () => {
+      const key = $('conn-bundle-key').value.trim();
       if (!isValidBundleKey(key)) {
-        showToast('Enter a valid passkey first');
+        showToast('Enter a valid passkey first', 'err');
         return;
       }
       const ok = await copyTextSafe(buildMagicLinkUrl(key));
-      showToast(ok ? '1-tap magic link copied!' : 'Could not copy to clipboard');
+      showToast(ok ? 'Magic link copied' : 'Could not copy to clipboard');
     });
 
-    document.getElementById('reset-bundle-local-btn').addEventListener('click', async () => {
+    $('reset-bundle-local-btn').addEventListener('click', async () => {
       localStorage.removeItem(BUNDLE_LOCAL_STORAGE);
       localStorage.removeItem(BUNDLE_DONE_STORAGE);
-      closeConnectModal();
-      if (state.bundleKey) {
-        state.payload = null;
-        state.dayPickedByUser = false;
+      actions.closeModal();
+      if (S.bundleKey.peek()) {
+        dayPickedByUser = false;
         await fetchEncryptedBundle(false);
-        showToast('Local edits reset to published bundle');
+        showToast('Local edits reset to the published trip');
       }
     });
 
-    document.getElementById('copy-partner-link-btn').addEventListener('click', async () => {
-      const apiUrl = safeHttpsUrl(document.getElementById('conn-api-url').value);
-      const key = document.getElementById('conn-access-key').value || '';
+    $('copy-partner-link-btn').addEventListener('click', async () => {
+      const apiUrl = safeHttpsUrl($('conn-api-url').value);
       if (!apiUrl) {
-        showToast('Enter a valid https:// Apps Script URL first');
+        showToast('Enter a valid https:// Apps Script URL first', 'err');
         return;
       }
-      const ok = await copyTextSafe(buildPartnerShareUrl(apiUrl, key));
-      showToast(ok ? 'Partner share link copied!' : 'Could not copy to clipboard');
+      const ok = await copyTextSafe(buildPartnerShareUrl(apiUrl, $('conn-access-key').value || ''));
+      showToast(ok ? 'Partner link copied' : 'Could not copy to clipboard');
     });
 
-    document.getElementById('copy-weather-sync-link-btn').addEventListener('click', async () => {
-      const apiUrl = safeHttpsUrl(document.getElementById('conn-api-url').value);
-      const key = document.getElementById('conn-access-key').value || '';
+    $('copy-weather-sync-link-btn').addEventListener('click', async () => {
+      const apiUrl = safeHttpsUrl($('conn-api-url').value);
       if (!apiUrl) {
-        showToast('Enter a valid https:// Apps Script URL first');
+        showToast('Enter a valid https:// Apps Script URL first', 'err');
         return;
       }
-      const ok = await copyTextSafe(buildWeatherSheetSyncUrl(apiUrl, key));
-      showToast(ok ? 'Live Weather sync link copied!' : 'Could not copy to clipboard');
+      const ok = await copyTextSafe(buildWeatherSheetSyncUrl(apiUrl, $('conn-access-key').value || ''));
+      showToast(ok ? 'Live Weather sync link copied' : 'Could not copy to clipboard');
     });
 
-    document.getElementById('connect-form').addEventListener('submit', async (e) => {
+    $('connect-form').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const rawUrl = document.getElementById('conn-api-url').value.trim();
-      const cleanUrl = safeHttpsUrl(rawUrl);
+      const cleanUrl = safeHttpsUrl($('conn-api-url').value.trim());
       if (!cleanUrl) {
-        showToast('Web App URL must start with https://');
+        showToast('Web App URL must start with https://', 'err');
         return;
       }
-      const key = document.getElementById('conn-access-key').value || '';
-      saveStoredConfig(cleanUrl, key);
-      saveStoredBundleKey('');
-      state.payload = null;
-      state.selectedCityIdx = 0;
-      state.selectedDayIdx = 0;
-      state.dayPickedByUser = false;
-      closeConnectModal();
+      batch(() => {
+        saveStoredConfig(cleanUrl, $('conn-access-key').value || '');
+        saveStoredBundleKey('');
+        resetSelection();
+        actions.closeModal();
+      });
       await fetchLivePayload(false);
     });
 
-    document.getElementById('use-demo-btn').addEventListener('click', () => {
-      saveStoredConfig('', '');
-      saveStoredBundleKey('');
-      state.selectedCityIdx = 0;
-      state.selectedDayIdx = 0;
-      state.dayPickedByUser = false;
-      state.selectedFilter = 'All';
-      setPayloadWithSchedule(loadDemoPayload(), false);
-      setSyncIndicator('demo', 'Demo');
-      closeConnectModal();
-      render();
-      showToast('Switched to Demo Mode');
+    $('use-demo-btn').addEventListener('click', () => {
+      batch(() => {
+        saveStoredConfig('', '');
+        saveStoredBundleKey('');
+        resetSelection();
+        setPayloadWithSchedule(loadDemoPayload(), false);
+        setSyncIndicator('demo', 'Demo');
+        actions.closeModal();
+      });
+      showToast('Switched to the demo trip', 'info');
     });
 
-    document.getElementById('reset-demo-btn').addEventListener('click', () => {
+    $('reset-demo-btn').addEventListener('click', () => {
       const fresh = makeDemoPayload();
       saveDemoPayload(fresh);
-      state.selectedCityIdx = 0;
-      state.selectedDayIdx = 0;
-      state.dayPickedByUser = false;
-      state.selectedFilter = 'All';
-      setPayloadWithSchedule(fresh, false);
-      closeConnectModal();
-      render();
-      showToast('Demo itinerary reset');
+      batch(() => {
+        resetSelection();
+        setPayloadWithSchedule(fresh, false);
+        actions.closeModal();
+      });
+      showToast('Demo trip reset', 'info');
     });
 
-    document.getElementById('disconnect-btn').addEventListener('click', () => {
-      saveStoredConfig('', '');
-      saveStoredBundleKey('');
+    $('disconnect-btn').addEventListener('click', () => {
       localStorage.removeItem(CACHE_KEY);
       localStorage.removeItem(BUNDLE_LOCAL_STORAGE);
       localStorage.removeItem(BUNDLE_DONE_STORAGE);
-      state.selectedCityIdx = 0;
-      state.selectedDayIdx = 0;
-      state.dayPickedByUser = false;
-      setPayloadWithSchedule(loadDemoPayload(), false);
-      setSyncIndicator('demo', 'Demo');
-      closeConnectModal();
-      render();
-      showToast('Cleared saved passkey and sheet settings');
+      batch(() => {
+        saveStoredConfig('', '');
+        saveStoredBundleKey('');
+        resetSelection();
+        setPayloadWithSchedule(loadDemoPayload(), false);
+        setSyncIndicator('demo', 'Demo');
+        actions.closeModal();
+      });
+      showToast('Cleared the saved passkey and Sheet settings', 'info');
     });
 
-    const handleResize = () => {
-      syncTopbarHeightVar();
-      if (!state.map && window.innerWidth >= 820) {
-        const city = currentCity();
-        renderMap(city, currentDay(city));
-      }
-      if (state.map) {
-        state.map.invalidateSize();
-      }
-    };
-    window.addEventListener('resize', handleResize);
-    window.addEventListener('orientationchange', () => setTimeout(handleResize, 200));
+    document.querySelectorAll('[data-theme-choice]').forEach((btn) => {
+      btn.addEventListener('click', () => S.theme.set(btn.dataset.themeChoice));
+    });
 
+    const onResize = () => {
+      syncTopbarHeightVar();
+      if (mapState.map) mapState.map.invalidateSize();
+    };
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', () => setTimeout(onResize, 200));
     if (typeof window.ResizeObserver !== 'undefined') {
-      const topbarEl = document.getElementById('topbar');
-      if (topbarEl) {
-        new window.ResizeObserver(syncTopbarHeightVar).observe(topbarEl);
-      }
-      const mapEl = document.getElementById('map');
-      if (mapEl) {
-        new window.ResizeObserver(() => {
-          if (state.map && mapEl.offsetWidth > 0 && mapEl.offsetHeight > 0) {
-            state.map.invalidateSize();
-          }
-        }).observe(mapEl);
-      }
+      new window.ResizeObserver(syncTopbarHeightVar).observe($('topbar'));
+      const mapEl = $('map');
+      new window.ResizeObserver(() => {
+        if (mapState.map && mapEl.offsetWidth > 0 && mapEl.offsetHeight > 0) mapState.map.invalidateSize();
+      }).observe(mapEl);
     }
+
+    // Header gains a hairline and a denser glass once content scrolls under it
+    const onScroll = () => document.body.classList.toggle('is-scrolled', window.scrollY > 4);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+
+    // A minute clock drives the live Now / Up next state
+    const tick = () => S.now.set(minuteNow());
+    setInterval(tick, 20000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') tick();
+    });
   }
 
   function registerServiceWorker() {
@@ -3243,73 +4172,58 @@
     }
   }
 
-  const THEME_KEY = 'cityflow_theme';
-
-  function currentThemeChoice() {
-    try {
-      const v = localStorage.getItem(THEME_KEY);
-      return v === 'light' || v === 'dark' ? v : 'auto';
-    } catch (_err) {
-      return 'auto';
-    }
-  }
-
-  function applyThemeChoice(choice) {
-    const root = document.documentElement;
-    if (choice === 'light' || choice === 'dark') {
-      root.setAttribute('data-theme', choice);
-    } else {
-      root.removeAttribute('data-theme');
-    }
-    try {
-      if (choice === 'auto') localStorage.removeItem(THEME_KEY);
-      else localStorage.setItem(THEME_KEY, choice);
-    } catch (_err) {
-      // Storage unavailable (private mode); theme still applies for this session
-    }
-    document.querySelectorAll('[data-theme-choice]').forEach((btn) => {
-      const on = btn.dataset.themeChoice === choice;
-      btn.classList.toggle('active', on);
-      btn.setAttribute('aria-checked', String(on));
-    });
-  }
-
-  function wireThemeControl() {
-    applyThemeChoice(currentThemeChoice());
-    document.querySelectorAll('[data-theme-choice]').forEach((btn) => {
-      btn.addEventListener('click', () => applyThemeChoice(btn.dataset.themeChoice));
-    });
-  }
-
   function init() {
-    wireThemeControl();
     loadStoredConfig();
     loadStoredBundleKey();
     const hashMode = checkHashAutoConnect();
+
+    viewTheme();
+    viewTopbar();
+    viewSync();
+    viewDayStrip();
+    viewHero();
+    viewAlert();
+    viewFilters();
+    viewTimeline();
+    viewInfo();
+    viewTabs();
+    viewModals();
+    viewToast();
+    viewMap();
+    viewMapCards();
+    viewDock();
+    viewPlaceModal();
+    viewConnectModal();
+
     wireEvents();
     wirePhotoLightbox();
     registerServiceWorker();
+    syncTopbarHeightVar();
 
-    if (state.config.apiUrl) {
+    const m = mode.peek();
+    if (m === 'sheet') {
       const cached = loadLiveCache();
-      if (cached && cached.payload) {
-        setPayloadWithSchedule(cached.payload, false);
-        render();
-      }
+      if (cached && cached.payload) setPayloadWithSchedule(cached.payload, false);
       fetchLivePayload(true);
-    } else if (state.bundleKey) {
+    } else if (m === 'bundle') {
       const localSaved = loadBundleLocal();
       if (localSaved && localSaved.payload) {
-        setPayloadWithSchedule(localSaved.payload, false);
-        setSyncIndicator('ok', 'Unlocked');
-        render();
+        batch(() => {
+          setPayloadWithSchedule(localSaved.payload, false);
+          setSyncIndicator('ok', 'Unlocked');
+        });
       }
       fetchEncryptedBundle(hashMode === 'bundle');
     } else {
-      setPayloadWithSchedule(loadDemoPayload(), false);
-      setSyncIndicator('demo', 'Demo');
-      render();
+      batch(() => {
+        setPayloadWithSchedule(loadDemoPayload(), false);
+        setSyncIndicator('demo', 'Demo');
+      });
     }
+    requestAnimationFrame(() => {
+      syncTopbarHeightVar();
+      delete document.body.dataset.booting;
+    });
   }
 
   document.addEventListener('DOMContentLoaded', init);
