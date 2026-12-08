@@ -350,6 +350,7 @@
       communityText: '',
       gettingHere: '',
       subStops: [],
+      photos: [],
       logistics: '',
       usedStructured: false,
     };
@@ -357,22 +358,26 @@
 
     const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     const hasLabeledLines = lines.some((l) =>
-      /^(Google|Reviews|Address|Hours|Cutoff|Cost|Tax|Heads up|What to order|What to look for|Must see|Community|Getting here|Logistics|Stops):/i.test(l)
+      /^(Google|Reviews|Address|Hours|Cutoff|Cost|Tax|Heads up|What to order|What to look for|Must see|Community|Getting here|Logistics|Stops|Photos):/i.test(l)
     );
 
     if (hasLabeledLines) {
       result.usedStructured = true;
-      let inStops = false;
+      let sectionMode = ''; // 'stops' | 'photos' | ''
       const extraNotes = [];
 
       lines.forEach((line) => {
         if (/^Stops:/i.test(line)) {
-          inStops = true;
+          sectionMode = 'stops';
           const rest = line.replace(/^Stops:\s*/i, '').trim();
           if (rest) extraNotes.push(rest);
           return;
         }
-        if (inStops && /^[-•*]\s+/.test(line)) {
+        if (/^Photos:/i.test(line)) {
+          sectionMode = 'photos';
+          return;
+        }
+        if (sectionMode === 'stops' && /^[-•*]\s+/.test(line)) {
           const body = line.replace(/^[-•*]\s+/, '').trim();
           // Format: Name [4.8★, 240 reviews] | Address & hours | Order/look for | Community
           const parts = body.split(/\s*\|\s*/).map((p) => p.trim()).filter(Boolean);
@@ -391,7 +396,29 @@
           });
           return;
         }
-        inStops = false;
+        if (sectionMode === 'photos' && /^[-•*]\s+/.test(line)) {
+          const body = line.replace(/^[-•*]\s+/, '').trim();
+          // Format: Tag | Caption | https://...
+          const parts = body.split(/\s*\|\s*/).map((p) => p.trim()).filter(Boolean);
+          let tag = 'Place';
+          let caption = '';
+          let url = '';
+          if (parts.length >= 3) {
+            tag = parts[0];
+            caption = parts[1];
+            url = safeHttpsUrl(parts[2]);
+          } else if (parts.length === 2) {
+            caption = parts[0];
+            url = safeHttpsUrl(parts[1]);
+          } else if (parts.length === 1) {
+            url = safeHttpsUrl(parts[0]);
+          }
+          if (url) {
+            result.photos.push({ tag, caption, url });
+          }
+          return;
+        }
+        sectionMode = '';
 
         let m;
         if ((m = line.match(/^(?:Google|Reviews):\s*(.+)$/i))) {
@@ -449,6 +476,280 @@
     result.facts = extractCriticalFacts(stop, subStops.length > 0);
     result.logistics = remainder;
     return result;
+  }
+
+  function getDayPeriod(timeStr) {
+    const mins = parseStartMinutes(timeStr);
+    if (!Number.isFinite(mins)) return '';
+    if (mins < 12 * 60) return 'Morning';
+    if (mins < 15 * 60) return 'Midday';
+    if (mins < 18 * 60) return 'Afternoon';
+    return 'Evening';
+  }
+
+  function dayTimeSpan(stops) {
+    if (!Array.isArray(stops) || !stops.length) return 'Day Guide';
+    const times = [];
+    stops.forEach((s) => {
+      const matches = String(s.time || '').match(/\d{1,2}:\d{2}/g);
+      if (matches) {
+        matches.forEach((t) => {
+          const m = parseStartMinutes(t);
+          if (Number.isFinite(m)) times.push({ m, t: t.padStart(5, '0') });
+        });
+      }
+    });
+    if (!times.length) return `${stops.length} stop${stops.length === 1 ? '' : 's'}`;
+    times.sort((a, b) => a.m - b.m);
+    const first = times[0].t;
+    const last = times[times.length - 1].t;
+    return first === last ? first : `${first} - ${last}`;
+  }
+
+  const lightboxState = {
+    photos: [],
+    index: 0,
+    stopName: '',
+  };
+
+  function renderLightboxSlide() {
+    const img = document.getElementById('lightbox-img');
+    const tag = document.getElementById('lightbox-tag');
+    const counter = document.getElementById('lightbox-counter');
+    const caption = document.getElementById('lightbox-caption');
+    const controls = document.getElementById('lightbox-controls');
+    const p = lightboxState.photos[lightboxState.index];
+    if (!img || !p) return;
+    img.src = p.url;
+    img.alt = p.caption || `${lightboxState.stopName} photo`;
+    if (tag) tag.textContent = p.tag || 'Photo';
+    if (counter) counter.textContent = `${lightboxState.index + 1} / ${lightboxState.photos.length}`;
+    if (caption) caption.textContent = p.caption || lightboxState.stopName;
+    if (controls) controls.classList.toggle('hidden', lightboxState.photos.length <= 1);
+  }
+
+  function openPhotoLightbox(photos, index, stopName) {
+    const dlg = document.getElementById('photo-lightbox');
+    if (!dlg || !Array.isArray(photos) || !photos.length) return;
+    lightboxState.photos = photos;
+    lightboxState.index = Math.max(0, Math.min(index || 0, photos.length - 1));
+    lightboxState.stopName = stopName || '';
+    renderLightboxSlide();
+    if (typeof dlg.showModal === 'function') {
+      if (!dlg.open) dlg.showModal();
+    } else {
+      dlg.setAttribute('open', 'open');
+    }
+  }
+
+  function wirePhotoLightbox() {
+    const dlg = document.getElementById('photo-lightbox');
+    if (!dlg) return;
+    const closeBtn = document.getElementById('lightbox-close');
+    const prevBtn = document.getElementById('lightbox-prev');
+    const nextBtn = document.getElementById('lightbox-next');
+
+    const close = () => {
+      if (typeof dlg.close === 'function' && dlg.open) {
+        dlg.close();
+      } else {
+        dlg.removeAttribute('open');
+      }
+    };
+
+    if (closeBtn) closeBtn.addEventListener('click', close);
+    dlg.addEventListener('click', (e) => {
+      if (e.target === dlg) close();
+    });
+    if (prevBtn) {
+      prevBtn.addEventListener('click', () => {
+        if (!lightboxState.photos.length) return;
+        lightboxState.index = (lightboxState.index - 1 + lightboxState.photos.length) % lightboxState.photos.length;
+        renderLightboxSlide();
+      });
+    }
+    if (nextBtn) {
+      nextBtn.addEventListener('click', () => {
+        if (!lightboxState.photos.length) return;
+        lightboxState.index = (lightboxState.index + 1) % lightboxState.photos.length;
+        renderLightboxSlide();
+      });
+    }
+  }
+
+  function buildPhotoGallery(photos, stopName) {
+    if (!Array.isArray(photos) || !photos.length) return null;
+    const livePhotos = photos.slice();
+
+    const section = el('section', 'photo-gallery');
+    section.setAttribute('aria-roledescription', 'carousel');
+    section.setAttribute('aria-label', `Photos of ${stopName}`);
+
+    const head = el('div', 'photo-gallery-head');
+    const hasFood = livePhotos.some((p) => /food|coffee|drink|bakery/i.test(p.tag || ''));
+    head.appendChild(el('span', 'photo-gallery-title', hasFood ? 'Place & Food Photos' : 'Photos'));
+
+    const controls = el('div', 'photo-gallery-controls');
+    const counter = el('span', 'photo-counter', `1 / ${livePhotos.length}`);
+    const prevBtn = el('button', 'photo-nav-btn', '‹');
+    prevBtn.type = 'button';
+    prevBtn.setAttribute('aria-label', 'Previous photo');
+    const nextBtn = el('button', 'photo-nav-btn', '›');
+    nextBtn.type = 'button';
+    nextBtn.setAttribute('aria-label', 'Next photo');
+
+    if (livePhotos.length > 1) {
+      controls.appendChild(counter);
+      controls.appendChild(prevBtn);
+      controls.appendChild(nextBtn);
+    }
+    head.appendChild(controls);
+    section.appendChild(head);
+
+    const track = el('div', 'photo-track' + (livePhotos.length === 1 ? ' single-photo' : ''));
+    track.setAttribute('role', 'group');
+    track.setAttribute('aria-label', 'Photo slides');
+
+    const status = el('p', 'visually-hidden');
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+
+    const slides = [];
+    livePhotos.forEach((photo, idx) => {
+      const slide = el('div', 'photo-slide');
+      slide.setAttribute('role', 'group');
+      slide.setAttribute('aria-roledescription', 'slide');
+      slide.setAttribute('aria-label', `${idx + 1} of ${livePhotos.length}`);
+
+      const btn = el('button', 'photo-card-btn');
+      btn.type = 'button';
+      btn.setAttribute('aria-label', `Enlarge photo: ${photo.caption || stopName}`);
+
+      const imgWrap = el('div', 'photo-img-wrap');
+      const img = document.createElement('img');
+      img.src = photo.url;
+      img.alt = photo.caption || `${stopName} photo`;
+      img.width = 480;
+      img.height = 300;
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.referrerPolicy = 'no-referrer';
+      if (idx > 0) {
+        img.setAttribute('fetchpriority', 'low');
+      }
+
+      img.addEventListener('error', () => {
+        const pos = livePhotos.indexOf(photo);
+        if (pos >= 0) livePhotos.splice(pos, 1);
+        slide.remove();
+        const remaining = track.querySelectorAll('.photo-slide').length;
+        if (remaining === 0) {
+          section.remove();
+        } else {
+          if (remaining === 1) {
+            track.classList.add('single-photo');
+            controls.classList.add('hidden');
+          }
+          counter.textContent = `1 / ${remaining}`;
+        }
+      });
+
+      imgWrap.appendChild(img);
+      if (photo.tag) {
+        const tagTone = /food/i.test(photo.tag)
+          ? ' tag-food'
+          : /coffee|drink|wine/i.test(photo.tag)
+            ? ' tag-coffee'
+            : '';
+        imgWrap.appendChild(el('span', 'photo-tag' + tagTone, photo.tag));
+      }
+      btn.appendChild(imgWrap);
+
+      if (photo.caption) {
+        btn.appendChild(el('div', 'photo-caption', photo.caption));
+      }
+
+      btn.addEventListener('click', () => {
+        const currentIdx = livePhotos.indexOf(photo);
+        openPhotoLightbox(livePhotos, currentIdx >= 0 ? currentIdx : 0, stopName);
+      });
+
+      slide.appendChild(btn);
+      track.appendChild(slide);
+      slides.push(slide);
+    });
+
+    const getNearestSlideIndex = () => {
+      const currentSlides = Array.from(track.querySelectorAll('.photo-slide'));
+      if (!currentSlides.length) return 0;
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      const scrollLeft = track.scrollLeft;
+      currentSlides.forEach((s, i) => {
+        const dist = Math.abs(s.offsetLeft - scrollLeft);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
+      });
+      return bestIdx;
+    };
+
+    const scrollToIndex = (targetIdx) => {
+      const currentSlides = Array.from(track.querySelectorAll('.photo-slide'));
+      if (!currentSlides.length) return;
+      const wrapped = ((targetIdx % currentSlides.length) + currentSlides.length) % currentSlides.length;
+      const target = currentSlides[wrapped];
+      track.scrollTo({ left: target.offsetLeft });
+      counter.textContent = `${wrapped + 1} / ${currentSlides.length}`;
+      status.textContent = `Photo ${wrapped + 1} of ${currentSlides.length}`;
+    };
+
+    if (livePhotos.length > 1) {
+      prevBtn.addEventListener('click', () => scrollToIndex(getNearestSlideIndex() - 1));
+      nextBtn.addEventListener('click', () => scrollToIndex(getNearestSlideIndex() + 1));
+
+      let rafPending = false;
+      let settleTimer = null;
+      const updateCounter = () => {
+        const currentSlides = track.querySelectorAll('.photo-slide');
+        if (!currentSlides.length) return;
+        const idx = getNearestSlideIndex();
+        counter.textContent = `${idx + 1} / ${currentSlides.length}`;
+      };
+
+      track.addEventListener('scroll', () => {
+        if (!rafPending) {
+          rafPending = true;
+          window.requestAnimationFrame(() => {
+            rafPending = false;
+            updateCounter();
+          });
+        }
+        if (!('onscrollend' in window)) {
+          window.clearTimeout(settleTimer);
+          settleTimer = window.setTimeout(() => {
+            const currentSlides = track.querySelectorAll('.photo-slide');
+            if (currentSlides.length) {
+              status.textContent = `Photo ${getNearestSlideIndex() + 1} of ${currentSlides.length}`;
+            }
+          }, 150);
+        }
+      }, { passive: true });
+
+      if ('onscrollend' in window) {
+        track.addEventListener('scrollend', () => {
+          const currentSlides = track.querySelectorAll('.photo-slide');
+          if (currentSlides.length) {
+            status.textContent = `Photo ${getNearestSlideIndex() + 1} of ${currentSlides.length}`;
+          }
+        });
+      }
+    }
+
+    section.appendChild(track);
+    section.appendChild(status);
+    return section;
   }
 
   function makeDemoPayload() {
@@ -1314,8 +1615,7 @@
     if (!day || !Array.isArray(day.stops)) return [];
     const f = state.selectedFilter;
     if (f === 'All') return day.stops;
-    if (f === 'Remaining') return day.stops.filter((s) => !s.done);
-    if (f === '#1 Must') return day.stops.filter((s) => s.tier === '#1 Must');
+    if (f === 'Must-See' || f === '#1 Must') return day.stops.filter((s) => s.tier === '#1 Must');
     return day.stops.filter((s) => (s.tag || '').toLowerCase() === f.toLowerCase());
   }
 
@@ -1403,7 +1703,7 @@
     stops.forEach((s) => {
       if (s.tag) tagSet.add(s.tag);
     });
-    const chips = ['All', 'Remaining', '#1 Must', ...Array.from(tagSet)];
+    const chips = ['All', 'Must-See', ...Array.from(tagSet)];
     if (!chips.includes(state.selectedFilter)) {
       state.selectedFilter = 'All';
     }
@@ -1419,8 +1719,7 @@
       filterEl.appendChild(btn);
     });
 
-    const doneCount = stops.filter((s) => s.done).length;
-    document.getElementById('progress-text').textContent = `${doneCount} / ${stops.length} done`;
+    document.getElementById('progress-text').textContent = dayTimeSpan(stops);
   }
 
   function renderTimeline(city, day) {
@@ -1462,6 +1761,7 @@
     emptyEl.classList.add('hidden');
 
     const canReorder = state.selectedFilter === 'All';
+    let lastPeriod = '';
 
     shownStops.forEach((stop, visIdx) => {
       const key = stopKey(city.name, day.label, stop);
@@ -1471,13 +1771,24 @@
       const isExpanded = state.expandedNotes.has(key);
       const isCutoff = stop.tier === 'Cutoff';
 
+      if (state.selectedFilter === 'All') {
+        const period = getDayPeriod(stop.time);
+        if (period && period !== lastPeriod) {
+          lastPeriod = period;
+          const divider = el('li', 'period-divider');
+          divider.setAttribute('aria-hidden', 'true');
+          divider.appendChild(el('span', 'period-label', period));
+          divider.appendChild(el('span', 'period-rule'));
+          listEl.appendChild(divider);
+        }
+      }
+
       const li = el('li', 'stop-item');
       li.dataset.stopKey = key;
 
       const card = el(
         'article',
         'stop-card' +
-          (stop.done ? ' done' : '') +
           (isSelected ? ' selected' : '') +
           (isExpanded ? ' expanded' : '') +
           (isCutoff ? ' cutoff-card' : '')
@@ -1496,9 +1807,8 @@
       const top = el('div', 'stop-top');
       top.addEventListener('click', toggleExpanded);
 
-      const pinClass = stop.done
-        ? 'done'
-        : stop.tier === '#1 Must'
+      const pinClass =
+        stop.tier === '#1 Must'
           ? 'must'
           : isCutoff
             ? 'cutoff'
@@ -1534,29 +1844,6 @@
       chevron.setAttribute('aria-hidden', 'true');
       rightControls.appendChild(chevron);
 
-      const checkBtn = el('button', 'check-btn' + (stop.done ? ' checked' : ''), '✓');
-      checkBtn.type = 'button';
-      checkBtn.setAttribute('aria-label', stop.done ? `Mark ${stop.name} not done` : `Mark ${stop.name} done`);
-      checkBtn.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        const nextDone = !stop.done;
-        stop.done = nextDone;
-        render();
-        try {
-          await postMutation({
-            action: 'toggle',
-            city: city.name,
-            row: stop.row,
-            done: nextDone,
-            expectedName: stop.name,
-          });
-        } catch (_err) {
-          stop.done = !nextDone;
-          render();
-        }
-      });
-      rightControls.appendChild(checkBtn);
-
       top.appendChild(pinBtn);
       top.appendChild(main);
       top.appendChild(rightControls);
@@ -1567,6 +1854,12 @@
         const details = parseStructuredPlaceDetails(stop, city.name);
         const prevStop = dayIdx > 0 ? dayStops[dayIdx - 1] : null;
         const nextStop = dayIdx >= 0 && dayIdx < dayStops.length - 1 ? dayStops[dayIdx + 1] : null;
+
+        // 0. Embedded Place & Food Photo Gallery
+        if (details.photos.length) {
+          const gallery = buildPhotoGallery(details.photos, stop.name);
+          if (gallery) expanded.appendChild(gallery);
+        }
 
         // 1. Google Reviews & Verified Check Banner
         if (details.google) {
@@ -1799,13 +2092,12 @@
       }
 
       const allStops = (city.days || []).flatMap((d) => d.stops || []);
-      const doneTotal = allStops.filter((s) => s.done).length;
       const mustTotal = allStops.filter((s) => s.tier === '#1 Must').length;
       const coordTotal = allStops.filter((s) => typeof s.lat === 'number' && typeof s.lng === 'number').length;
 
       statsEl.appendChild(el('span', 'stat-chip', `${(city.days || []).length} days`));
-      statsEl.appendChild(el('span', 'stat-chip', `${doneTotal} / ${allStops.length} stops done`));
-      statsEl.appendChild(el('span', 'stat-chip', `${mustTotal} #1 Must`));
+      statsEl.appendChild(el('span', 'stat-chip', `${allStops.length} stops`));
+      statsEl.appendChild(el('span', 'stat-chip', `${mustTotal} must-sees`));
       statsEl.appendChild(el('span', 'stat-chip', `${coordTotal} mapped pins`));
     } else {
       rangeEl.textContent = 'Connect your Apps Script Web App URL or explore Demo Mode.';
@@ -2017,9 +2309,8 @@
       const dayIdx = dayStops.indexOf(stop);
       const displayNum = dayIdx >= 0 ? dayIdx + 1 : 1;
       const isSelected = state.selectedStopKey === key;
-      const pinClass = stop.done
-        ? ' done'
-        : stop.tier === '#1 Must'
+      const pinClass =
+        stop.tier === '#1 Must'
           ? ' must'
           : stop.tier === 'Cutoff'
             ? ' cutoff'
@@ -2612,6 +2903,7 @@
     loadStoredBundleKey();
     const hashMode = checkHashAutoConnect();
     wireEvents();
+    wirePhotoLightbox();
     registerServiceWorker();
 
     if (state.config.apiUrl) {
