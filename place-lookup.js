@@ -152,8 +152,13 @@
       const d = 0.25;
       params.set('viewbox', `${bias.lng - d},${bias.lat + d},${bias.lng + d},${bias.lat - d}`);
     }
+    const ctrl = new AbortController();
+    setTimeout(() => ctrl.abort(), 10000);
     const resp = await fetch(`https://nominatim.openstreetmap.org/search?${params}`, {
       headers: { Accept: 'application/json' },
+      signal: ctrl.signal,
+    }).catch((err) => {
+      throw ctrl.signal.aborted ? new Error('Map search timed out') : err;
     });
     if (!resp.ok) throw new Error(`Map search failed (HTTP ${resp.status})`);
     const rows = await resp.json();
