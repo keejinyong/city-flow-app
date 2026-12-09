@@ -384,29 +384,18 @@
     return (n * rating + PRIOR_WEIGHT * PRIOR_RATING) / (n + PRIOR_WEIGHT);
   }
 
-  function distanceMeters(a, b) {
-    if (!a || !b || !isNum(a.lat) || !isNum(a.lng) || !isNum(b.lat) || !isNum(b.lng)) return null;
-    const rad = Math.PI / 180;
-    const dLat = (b.lat - a.lat) * rad;
-    const dLng = (b.lng - a.lng) * rad;
-    const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
-    return 2 * 6371000 * Math.asin(Math.sqrt(x));
-  }
+  const Geo =
+    typeof module === 'object' && module.exports
+      ? require('./geo.js')
+      : globalThis.CityGeo;
 
-  // Same model as the app's leg estimates: walk up to ~1.8 km of street,
-  // otherwise metro or bus with a fixed wait.
-  function legMinutes(a, b) {
-    const m = distanceMeters(a, b);
-    if (m === null) return null;
-    const street = m * 1.3;
-    return street <= 1800 ? street / 80 : street / 300 + 8;
-  }
+  const legMinutes = Geo.legMinutes;
 
   function routeMinutes(place, ctx) {
-    if (!isNum(place.lat) || !isNum(place.lng)) return null;
+    if (!Geo.hasCoords(place)) return null;
     const legs = [];
-    if (ctx.prev && isNum(ctx.prev.lat)) legs.push(legMinutes(ctx.prev, place));
-    if (ctx.next && isNum(ctx.next.lat)) legs.push(legMinutes(place, ctx.next));
+    if (Geo.hasCoords(ctx.prev)) legs.push(legMinutes(ctx.prev, place));
+    if (Geo.hasCoords(ctx.next)) legs.push(legMinutes(place, ctx.next));
     if (!legs.length) return null;
     return legs.reduce((s, v) => s + v, 0);
   }

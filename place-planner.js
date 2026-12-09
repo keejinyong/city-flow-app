@@ -35,29 +35,13 @@
     return Math.ceil(mins / 5) * 5;
   }
 
-  function haversineKm(a, b) {
-    if (!a || !b || !isNum(a.lat) || !isNum(a.lng) || !isNum(b.lat) || !isNum(b.lng)) return null;
-    const R = 6371;
-    const toRad = (d) => (d * Math.PI) / 180;
-    const dLat = toRad(b.lat - a.lat);
-    const dLng = toRad(b.lng - a.lng);
-    const h =
-      Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
-    return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
-  }
+  const Geo =
+    typeof module === 'object' && module.exports
+      ? require('./geo.js')
+      : globalThis.CityGeo;
 
-  // City streets are not straight lines: 1.3x road factor, 4.8 km/h walking.
-  // Beyond ~20 min on foot assume subway or cab: ~10 min overhead + 20 km/h.
-  function estimateTravel(km) {
-    if (!isNum(km)) return { mins: 15, mode: 'unknown', label: 'About 15 min' };
-    const roadKm = km * 1.3;
-    const walkMins = Math.max(1, Math.round((roadKm / 4.8) * 60));
-    if (walkMins <= 20) {
-      return { mins: walkMins, mode: 'walk', label: `Walk ${walkMins} min` };
-    }
-    const rideMins = Math.round(10 + (roadKm / 20) * 60);
-    return { mins: rideMins, mode: 'ride', label: `Subway or cab ~${rideMins} min` };
-  }
+  const haversineKm = Geo.haversineKm;
+  const estimateTravel = Geo.estimateTravel;
 
   // ---------- stop times ----------
 

@@ -152,16 +152,26 @@
       const d = 0.25;
       params.set('viewbox', `${bias.lng - d},${bias.lat + d},${bias.lng + d},${bias.lat - d}`);
     }
-    const ctrl = new AbortController();
-    setTimeout(() => ctrl.abort(), 10000);
-    const resp = await fetch(`https://nominatim.openstreetmap.org/search?${params}`, {
-      headers: { Accept: 'application/json' },
-      signal: ctrl.signal,
-    }).catch((err) => {
-      throw ctrl.signal.aborted ? new Error('Map search timed out') : err;
-    });
-    if (!resp.ok) throw new Error(`Map search failed (HTTP ${resp.status})`);
-    const rows = await resp.json();
+    const useNativeTimeout = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function';
+    const ctrl = useNativeTimeout ? null : new AbortController();
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 10000) : 0;
+    const signal = useNativeTimeout ? AbortSignal.timeout(10000) : ctrl.signal;
+    let rows;
+    try {
+      const resp = await fetch(`https://nominatim.openstreetmap.org/search?${params}`, {
+        headers: { Accept: 'application/json' },
+        signal,
+      });
+      if (!resp.ok) throw new Error(`Map search failed (HTTP ${resp.status})`);
+      rows = await resp.json();
+    } catch (err) {
+      if ((err && err.name === 'TimeoutError') || (ctrl && ctrl.signal.aborted)) {
+        throw new Error('Map search timed out', { cause: err });
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
     return (rows || []).map((r) => ({
       source: 'OpenStreetMap',
       ref: r,

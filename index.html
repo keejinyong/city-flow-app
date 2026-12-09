@@ -459,6 +459,8 @@
         </details>
 
         <div class="sheet-footer wrap">
+          <button type="button" class="btn btn-soft" id="open-preview-file-btn">Preview JSON</button>
+          <input type="file" id="preview-file-input" accept="application/json,.json" hidden>
           <button type="button" class="btn btn-soft" id="use-demo-btn">Switch to demo</button>
           <button type="button" class="btn btn-soft" id="reset-demo-btn" hidden>Reset demo</button>
           <button type="button" class="btn btn-danger" id="disconnect-btn" hidden>Clear saved</button>
@@ -502,10 +504,11 @@
   </div>
 
   <script src="./vendor/leaflet/leaflet.js"></script>
+  <script src="./geo.js"></script>
   <script src="./reactive.js"></script>
   <script src="./place-planner.js"></script>
   <script src="./alternatives.js"></script>
   <script src="./place-lookup.js"></script>
-  <script src="./app.js"></script>
+  <script type="module" src="./src/main.js"></script>
 </body>
 </html>

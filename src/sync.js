@@ -1,0 +1,957 @@
+/* Network fetches, Web Crypto bundle unlock, #preview loader, and Sheet sync. */
+import { makeDemoPayload, saveDemoPayload, loadDemoPayload } from './demo.js';
+import {
+  CONFIG_KEY, CACHE_KEY, BUNDLE_KEY_STORAGE, BUNDLE_LOCAL_STORAGE,
+  ALT_OPS_STORAGE, BUNDLE_DONE_STORAGE, WEATHER_APP_URL,
+  S, hooks, cities, city, batch, hasCoords,
+  sortStopsChronologically, normalizePayloadSchedule, setPayloadWithSchedule,
+  showToast, setSyncIndicator, resetSelection,
+} from './store.js';
+import { safeHttpsUrl, buildGoogleMapsUrl, buildAppleMapsUrl, estimateLeg } from './format.js';
+
+/* ---------- Network ---------- */
+export const SHEET_GET_TIMEOUT_MS = 20000;
+// Saves get longer: cutting a slow write short could make you retry an edit that already landed.
+export const SHEET_POST_TIMEOUT_MS = 30000;
+export const BUNDLE_TIMEOUT_MS = 12000;
+
+// Gives up after `ms` across both headers and JSON body so weak hotel or bus
+// Wi-Fi falls back cleanly with no dangling timers.
+export async function fetchJsonWithTimeout(url, options, ms) {
+  const useNativeTimeout = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function';
+  const ctrl = useNativeTimeout ? null : new AbortController();
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), ms) : 0;
+  const signal = useNativeTimeout ? AbortSignal.timeout(ms) : ctrl.signal;
+  try {
+    const resp = await fetch(url, Object.assign({}, options, { signal }));
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    return await resp.json();
+  } catch (err) {
+    if ((err && err.name === 'TimeoutError') || (ctrl && ctrl.signal.aborted)) {
+      throw new Error(`Timed out after ${Math.round(ms / 1000)}s`, { cause: err });
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export function loadStoredConfig() {
+  try {
+    const raw = localStorage.getItem(CONFIG_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const safeApi = safeHttpsUrl(parsed.apiUrl || '');
+      if (safeApi) {
+        S.config.set({ apiUrl: safeApi, accessKey: String(parsed.accessKey || '') });
+      }
+    }
+  } catch (_err) {
+    // Ignore corrupt config
+  }
+}
+
+export function saveStoredConfig(apiUrl, accessKey) {
+  S.config.set({ apiUrl, accessKey });
+  if (apiUrl) {
+    localStorage.setItem(CONFIG_KEY, JSON.stringify(S.config.peek()));
+  } else {
+    localStorage.removeItem(CONFIG_KEY);
+  }
+}
+
+export function base64ToBytes(b64) {
+  const bin = atob(String(b64 || ''));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+export function base64UrlToBytes(b64u) {
+  let norm = String(b64u || '').trim().replace(/-/g, '+').replace(/_/g, '/');
+  if (!norm) {
+    throw new Error('Empty base64url key');
+  }
+  while (norm.length % 4) {
+    norm += '=';
+  }
+  return base64ToBytes(norm);
+}
+
+export function isValidBundleKey(rawKey) {
+  try {
+    return base64UrlToBytes(rawKey).byteLength === 32;
+  } catch (_err) {
+    return false;
+  }
+}
+
+export function loadStoredBundleKey() {
+  try {
+    const k = (localStorage.getItem(BUNDLE_KEY_STORAGE) || '').trim();
+    S.bundleKey.set(k && isValidBundleKey(k) ? k : '');
+  } catch (_err) {
+    S.bundleKey.set('');
+  }
+}
+
+export function saveStoredBundleKey(key) {
+  const cleaned = String(key || '').trim();
+  S.bundleKey.set(cleaned);
+  if (cleaned) {
+    localStorage.setItem(BUNDLE_KEY_STORAGE, cleaned);
+  } else {
+    localStorage.removeItem(BUNDLE_KEY_STORAGE);
+  }
+}
+
+export function loadBundleDoneMap() {
+  try {
+    const raw = localStorage.getItem(BUNDLE_DONE_STORAGE);
+    return raw ? JSON.parse(raw) : {};
+  } catch (_err) {
+    return {};
+  }
+}
+
+export function saveBundleDoneMap(doneMap) {
+  try {
+    localStorage.setItem(BUNDLE_DONE_STORAGE, JSON.stringify(doneMap || {}));
+  } catch (_err) {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadBundleLocal() {
+  try {
+    const raw = localStorage.getItem(BUNDLE_LOCAL_STORAGE);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_err) {
+    return null;
+  }
+}
+
+// Places added on the phone live only in this browser's copy. When a newer
+// bundle is published, keep them unless the Sheet now has a stop with that name.
+export function carryOverLocalAdds(oldPayload, newPayload) {
+  if (!oldPayload || !Array.isArray(oldPayload.cities)) return;
+  oldPayload.cities.forEach((oldCity) => {
+    const newCity = newPayload.cities.find((c) => c.name === oldCity.name);
+    if (!newCity) return;
+    (oldCity.days || []).forEach((oldDay) => {
+      const added = (oldDay.stops || []).filter((s) => s.localAdded);
+      if (!added.length) return;
+      const newDay = (newCity.days || []).find((d) => d.label === oldDay.label);
+      if (!newDay) return;
+      const names = new Set((newDay.stops || []).map((s) => String(s.name || '').toLowerCase()));
+      added.forEach((s) => {
+        if (!names.has(String(s.name || '').toLowerCase())) newDay.stops.push(s);
+      });
+      newDay.stops = sortStopsChronologically(newDay.stops);
+    });
+  });
+}
+
+// Swaps and alternative edits made on the phone live only in this browser's
+// copy of an encrypted bundle. Log them by day and place name so they can be
+// replayed on a newer bundle; an op whose stop or alternative is gone (the
+// plan changed) is dropped.
+export function loadAltOps() {
+  try {
+    const ops = JSON.parse(localStorage.getItem(ALT_OPS_STORAGE) || '[]');
+    return Array.isArray(ops) ? ops : [];
+  } catch (_err) {
+    return [];
+  }
+}
+
+export function saveAltOps(ops) {
+  try {
+    if (ops.length) localStorage.setItem(ALT_OPS_STORAGE, JSON.stringify(ops.slice(-80)));
+    else localStorage.removeItem(ALT_OPS_STORAGE);
+  } catch (_err) {
+    // Storage full or blocked: the change still applies to this copy
+  }
+}
+
+export function logAltOp(op, undo) {
+  if (!S.bundleKey.peek() || S.config.peek().apiUrl) return;
+  const ops = loadAltOps();
+  if (undo) {
+    const key = JSON.stringify(op);
+    for (let i = ops.length - 1; i >= 0; i -= 1) {
+      if (JSON.stringify(ops[i]) === key) {
+        ops.splice(i, 1);
+        saveAltOps(ops);
+        return;
+      }
+    }
+    return;
+  }
+  ops.push(op);
+  saveAltOps(ops);
+}
+
+export function replayAltOps(payload) {
+  const ops = loadAltOps();
+  if (!ops.length) return;
+  const kept = [];
+  ops.forEach((op) => {
+    const c = payload.cities.find((x) => x.name === op.city);
+    const d = c && (c.days || []).find((x) => x.label === op.day);
+    const stop = d && d.stops.find((x) => x.name === (op.kind === 'swap' ? op.from : op.stop));
+    if (!stop) return;
+    const alts = CityAlternatives.parse(stop.fullNotes);
+    const patch = (fields, prevPatch) => applyLocalMutation(payload, {
+      action: 'patch', city: c.name, row: stop.row, fields,
+      transit: prevPatch ? { [prevPatch.row]: prevPatch.transitNext } : {},
+    });
+    if (op.kind === 'swap') {
+      const plan = planSwap(stop, d.stops, alts.findIndex((a) => a.name === op.to));
+      if (!plan) return;
+      patch(plan.fields, plan.prevPatch);
+    } else if (op.kind === 'add') {
+      const alt = CityAlternatives.parse(`Alternatives:\n${op.alt}`)[0];
+      if (!alt) return;
+      if (!alts.some((a) => a.name === alt.name)) patch({ fullNotes: CityAlternatives.add(stop, alt) });
+    } else if (op.kind === 'remove') {
+      const idx = alts.findIndex((a) => a.name === op.name);
+      if (idx < 0) return;
+      patch({ fullNotes: CityAlternatives.remove(stop, idx) });
+    } else {
+      return;
+    }
+    kept.push(op);
+  });
+  saveAltOps(kept);
+}
+
+export function saveBundleLocal(baseUpdatedAt, payload) {
+  try {
+    localStorage.setItem(
+      BUNDLE_LOCAL_STORAGE,
+      JSON.stringify({ baseUpdatedAt: String(baseUpdatedAt || ''), payload })
+    );
+  } catch (_err) {
+    // Ignore storage quota errors
+  }
+}
+
+export function doneMapKey(cityName, dayLabel, stopName) {
+  return `${cityName}::${dayLabel}::${stopName}`;
+}
+
+export function applyDoneMapToPayload(payload, doneMap) {
+  if (!payload || !Array.isArray(payload.cities) || !doneMap) return;
+  payload.cities.forEach((city) => {
+    (city.days || []).forEach((day) => {
+      (day.stops || []).forEach((stop) => {
+        const k = doneMapKey(city.name, day.label, stop.name);
+        if (Object.prototype.hasOwnProperty.call(doneMap, k)) {
+          stop.done = Boolean(doneMap[k]);
+        }
+      });
+    });
+  });
+}
+
+export function syncDoneMapFromPayload(payload) {
+  if (!payload || !Array.isArray(payload.cities)) return;
+  const map = {};
+  payload.cities.forEach((city) => {
+    (city.days || []).forEach((day) => {
+      (day.stops || []).forEach((stop) => {
+        map[doneMapKey(city.name, day.label, stop.name)] = Boolean(stop.done);
+      });
+    });
+  });
+  saveBundleDoneMap(map);
+}
+
+export async function decryptBundle(encObj, keyB64Url) {
+  if (!window.crypto || !window.crypto.subtle) {
+    throw new Error('Web Crypto requires HTTPS');
+  }
+  const rawKey = base64UrlToBytes(keyB64Url);
+  if (rawKey.byteLength !== 32) {
+    throw new Error('Passkey must decode to 32 bytes');
+  }
+  const iv = base64ToBytes(encObj.iv);
+  const ct = base64ToBytes(encObj.ct);
+  const cryptoKey = await window.crypto.subtle.importKey(
+    'raw',
+    rawKey,
+    { name: 'AES-GCM' },
+    false,
+    ['decrypt']
+  );
+  const plainBuf = await window.crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv },
+    cryptoKey,
+    ct
+  );
+  return JSON.parse(new TextDecoder().decode(plainBuf));
+}
+
+export function scrubUrlHash() {
+  try {
+    history.replaceState(null, '', window.location.pathname + window.location.search);
+  } catch (_err) {
+    window.location.hash = '';
+  }
+}
+
+export async function decodePreviewParam(spec) {
+  const raw = String(spec || '').trim();
+  if (!raw) return null;
+  let bytes;
+  let isGzip = false;
+  if (raw.startsWith('gz:')) {
+    isGzip = true;
+    bytes = base64UrlToBytes(raw.slice(3));
+  } else if (raw.startsWith('json:')) {
+    bytes = base64UrlToBytes(raw.slice(5));
+  } else {
+    bytes = base64UrlToBytes(raw);
+  }
+  if (isGzip) {
+    if (typeof DecompressionStream === 'undefined') {
+      throw new Error('This browser cannot decompress gzip preview links; load the JSON file instead');
+    }
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+    const text = await new Response(stream).text();
+    return JSON.parse(text);
+  }
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+export function applyPreviewPayload(parsed, label) {
+  if (!parsed || !Array.isArray(parsed.cities) || !parsed.cities.length) {
+    throw new Error('Preview JSON must include a non-empty cities array');
+  }
+  batch(() => {
+    S.previewMode.set(true);
+    resetSelection();
+    setPayloadWithSchedule(parsed, false);
+    setSyncIndicator('info', 'Preview');
+  });
+  showToast(label || `Previewing ${parsed.cities[0].name}`, 'info');
+}
+
+export function loadPreviewJsonText(text) {
+  const parsed = JSON.parse(text);
+  const firstName = parsed && Array.isArray(parsed.cities) && parsed.cities[0] && parsed.cities[0].name;
+  applyPreviewPayload(parsed, firstName ? `Loaded preview: ${firstName}` : '');
+}
+
+export function checkHashAutoConnect() {
+  const hash = window.location.hash || '';
+  if (!hash || hash.length < 2) return false;
+  const rawHash = hash.slice(1);
+  if (rawHash === 'preview' || rawHash.startsWith('preview=')) {
+    const spec = rawHash.startsWith('preview=') ? rawHash.slice('preview='.length) : '';
+    scrubUrlHash();
+    return { kind: 'preview', spec };
+  }
+  const params = new URLSearchParams(rawHash);
+  const api = params.get('api');
+  const k = params.get('k') || '';
+  if (api) {
+    scrubUrlHash();
+    const cleanApi = safeHttpsUrl(api);
+    if (!cleanApi) {
+      showToast('Partner link ignored: API URL must use https://');
+      return false;
+    }
+    S.previewMode.set(false);
+    saveStoredConfig(cleanApi, k);
+    saveStoredBundleKey('');
+    showToast('Connected via Partner Link');
+    return 'sheet';
+  }
+  if (k) {
+    scrubUrlHash();
+    if (!isValidBundleKey(k)) {
+      showToast('Magic link passkey is invalid');
+      return false;
+    }
+    S.previewMode.set(false);
+    saveStoredBundleKey(k.trim());
+    saveStoredConfig('', '');
+    showToast('Trip unlocked via Magic Link');
+    return 'bundle';
+  }
+  return false;
+}
+
+export function buildPartnerShareUrl(apiUrl, accessKey) {
+  const base = window.location.origin + window.location.pathname;
+  return `${base}#api=${encodeURIComponent(apiUrl)}&k=${encodeURIComponent(accessKey || '')}`;
+}
+
+export function buildMagicLinkUrl(bundleKey) {
+  const base = window.location.origin + window.location.pathname;
+  return `${base}#k=${encodeURIComponent(String(bundleKey || '').trim())}`;
+}
+
+function medianNum(nums) {
+  const sorted = nums.filter((n) => typeof n === 'number' && Number.isFinite(n)).slice().sort((a, b) => a - b);
+  if (!sorted.length) return null;
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function cleanWeatherToken(raw, maxLen) {
+  return String(raw || '')
+    .replace(/[\u0000-\u001F\u007F<>~|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+export function buildWeatherCitiesUrl() {
+  const payload = S.payload();
+  const cityIdx = S.cityIdx();
+  if (!payload || payload.isDemo || !Array.isArray(payload.cities)) {
+    return WEATHER_APP_URL;
+  }
+  const entries = [];
+  const seen = new Set();
+
+  payload.cities.forEach((c) => {
+    const name = cleanWeatherToken(String(c?.name || '').replace(/\s*\(Sample\)\s*$/i, ''), 60);
+    if (!name) return;
+    const lats = [];
+    const lngs = [];
+    (c.days || []).forEach((d) => {
+      (d.stops || []).forEach((s) => {
+        const lat = Number(s?.lat);
+        const lng = Number(s?.lng);
+        if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+          lats.push(lat);
+          lngs.push(lng);
+        }
+      });
+    });
+    if (!lats.length || !lngs.length) return;
+    const lat = medianNum(lats).toFixed(4);
+    const lng = medianNum(lngs).toFixed(4);
+    const dr = cleanWeatherToken(c.dateRange || '', 28);
+    seen.add(name.toLowerCase());
+    entries.push(dr ? `${name}~${lat}~${lng}~~${dr}` : `${name}~${lat}~${lng}~`);
+  });
+
+  if (Array.isArray(payload.tripStops)) {
+    payload.tripStops.forEach((s) => {
+      const name = cleanWeatherToken(s?.name || s?.city || '', 60);
+      const lat = Number(s?.lat);
+      const lon = Number(s?.lon ?? s?.lng);
+      if (!name || seen.has(name.toLowerCase()) || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
+      const tz = String(s?.tz || '').replace(/[^A-Za-z0-9_/+.-]/g, '').slice(0, 48);
+      const dr = cleanWeatherToken(s?.dateRange || s?.dates || '', 28);
+      seen.add(name.toLowerCase());
+      entries.push(dr ? `${name}~${lat.toFixed(4)}~${lon.toFixed(4)}~${tz}~${dr}` : `${name}~${lat.toFixed(4)}~${lon.toFixed(4)}~${tz}`);
+    });
+  }
+
+  if (!entries.length) {
+    return WEATHER_APP_URL;
+  }
+  const params = new URLSearchParams();
+  params.set('c', entries.slice(0, 30).join('|'));
+  const activeIdx = Math.max(0, Math.min(cityIdx, entries.length - 1));
+  params.set('a', String(activeIdx));
+  params.set('from', 'cityflow');
+  return `${WEATHER_APP_URL}?${params.toString()}`;
+}
+
+export function buildWeatherSheetSyncUrl(apiUrl, accessKey) {
+  return `${WEATHER_APP_URL}#api=${encodeURIComponent(apiUrl)}&k=${encodeURIComponent(accessKey || '')}`;
+}
+
+
+export function saveLiveCache(payload) {
+  try {
+    localStorage.setItem(CACHE_KEY, JSON.stringify({ savedAt: new Date().toISOString(), payload }));
+  } catch (_err) {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadLiveCache() {
+  try {
+    const raw = localStorage.getItem(CACHE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_err) {
+    return null;
+  }
+}
+
+export function buildApiGetUrl(apiUrl, accessKey) {
+  const url = new URL(apiUrl);
+  url.searchParams.set('api', '1');
+  url.searchParams.set('k', accessKey || '');
+  return url.toString();
+}
+
+
+export async function fetchLivePayload(quiet) {
+  if (!S.config.peek().apiUrl) {
+    setPayloadWithSchedule(loadDemoPayload(), false);
+    setSyncIndicator('demo', 'Demo');
+    return;
+  }
+  setSyncIndicator('busy', 'Syncing...');
+  try {
+    const data = await fetchJsonWithTimeout(buildApiGetUrl(S.config.peek().apiUrl, S.config.peek().accessKey), {
+      method: 'GET',
+      redirect: 'follow',
+    }, SHEET_GET_TIMEOUT_MS);
+    if (!data || !data.ok || !Array.isArray(data.cities)) {
+      throw new Error((data && data.error) || 'Invalid response from Sheet');
+    }
+    setPayloadWithSchedule(data, false);
+    S.lastSyncedAt.set(new Date());
+    saveLiveCache(S.payload.peek());
+    setSyncIndicator('ok', 'Synced');
+    if (!quiet) showToast('Synced from Google Sheet');
+  } catch (err) {
+    const cached = loadLiveCache();
+    if (cached && cached.payload && !S.payload.peek()) {
+      setPayloadWithSchedule(cached.payload, false);
+      setSyncIndicator('err', 'Offline (cached)');
+      showToast('Offline: showing cached itinerary');
+    } else if (S.payload.peek()) {
+      setSyncIndicator('err', 'Offline');
+      showToast(`Sync failed: ${err.message || err}`);
+    } else {
+      setSyncIndicator('err', 'Sync error');
+      showToast(`Could not load Sheet: ${err.message || err}`);
+    }
+  }
+}
+
+export async function fetchEncryptedBundle(quiet) {
+  if (!S.bundleKey.peek()) {
+    setPayloadWithSchedule(loadDemoPayload(), false);
+    setSyncIndicator('demo', 'Demo');
+    return;
+  }
+  setSyncIndicator('busy', 'Unlocking...');
+  try {
+    const enc = await fetchJsonWithTimeout('./data.enc.json', { cache: 'no-cache' }, BUNDLE_TIMEOUT_MS);
+    if (!enc || enc.alg !== 'AES-GCM' || !enc.iv || !enc.ct) {
+      throw new Error('Encrypted bundle not published yet');
+    }
+    const decrypted = await decryptBundle(enc, S.bundleKey.peek());
+    if (!decrypted || !Array.isArray(decrypted.cities)) {
+      throw new Error('Decrypted bundle has invalid structure');
+    }
+    const serverUpdated = String(enc.updatedAt || decrypted.updatedAt || '');
+    const localSaved = loadBundleLocal();
+    let activePayload = decrypted;
+    if (localSaved && localSaved.baseUpdatedAt === serverUpdated && localSaved.payload) {
+      activePayload = localSaved.payload;
+    } else {
+      applyDoneMapToPayload(decrypted, loadBundleDoneMap());
+      carryOverLocalAdds(localSaved && localSaved.payload, decrypted);
+      replayAltOps(decrypted);
+      normalizePayloadSchedule(decrypted, false);
+      saveBundleLocal(serverUpdated, decrypted);
+      if (localSaved && !quiet) {
+        showToast('Updated trip loaded');
+      }
+    }
+    setPayloadWithSchedule(activePayload, false);
+    S.lastSyncedAt.set(new Date());
+    setSyncIndicator('ok', 'Unlocked');
+    if (!quiet && !(localSaved && localSaved.baseUpdatedAt !== serverUpdated)) {
+      showToast('Private trip unlocked');
+    }
+  } catch (err) {
+    const localSaved = loadBundleLocal();
+    const errName = err && err.name ? String(err.name) : '';
+    const errMsg = err && err.message ? String(err.message) : String(err);
+    if (errName === 'OperationError' || /passkey|32 bytes|invalid/i.test(errMsg)) {
+      setSyncIndicator('err', 'Wrong key');
+      showToast('Wrong passkey or unreadable bundle');
+      if (hooks.openConnectModal) hooks.openConnectModal();
+      return;
+    }
+    if (localSaved && localSaved.payload) {
+      setPayloadWithSchedule(localSaved.payload, false);
+      setSyncIndicator('err', 'Offline');
+      if (!quiet) showToast('Offline: showing saved private itinerary');
+      return;
+    }
+    setSyncIndicator('err', 'Load error');
+    showToast(`Could not load private bundle: ${errMsg}`);
+  }
+}
+
+export function applyLocalMutation(payload, body) {
+  const city = payload.cities.find((c) => c.name === body.city) || payload.cities[S.cityIdx.peek()];
+  if (!city) throw new Error('City not found');
+
+  if (body.action === 'toggle') {
+    for (const day of city.days) {
+      const target = day.stops.find((s) => s.row === body.row);
+      if (target) {
+        target.done = Boolean(body.done);
+        break;
+      }
+    }
+  } else if (body.action === 'sort') {
+    const targetDay = city.days.find((d) => d.label === body.day);
+    if (targetDay) {
+      targetDay.stops = sortStopsChronologically(targetDay.stops);
+    } else {
+      normalizePayloadSchedule(payload, false);
+    }
+  } else if (body.action === 'edit') {
+    const targetDay = city.days.find((d) => d.label === body.day);
+    let foundStop = null;
+    let sourceDay = null;
+    for (const day of city.days) {
+      const idx = day.stops.findIndex((s) => s.row === body.row);
+      if (idx >= 0) {
+        foundStop = day.stops[idx];
+        sourceDay = day;
+        break;
+      }
+    }
+    if (!foundStop) throw new Error('Stop not found');
+    const lat = body.lat === undefined || body.lat === '' || body.lat === null ? null : Number(body.lat);
+    const lng = body.lng === undefined || body.lng === '' || body.lng === null ? null : Number(body.lng);
+    foundStop.time = body.time || 'Flex';
+    foundStop.name = body.name || foundStop.name;
+    foundStop.quickTip = body.quickTip || '';
+    foundStop.tier = body.tier || '#3 Flex';
+    foundStop.tag = body.tag || 'Shops';
+    foundStop.fullNotes = body.fullNotes || '';
+    foundStop.transitNext = body.transitNext || '';
+    foundStop.lat = Number.isFinite(lat) ? lat : null;
+    foundStop.lng = Number.isFinite(lng) ? lng : null;
+    foundStop.mapsUrl = safeHttpsUrl(body.mapsUrl) || buildGoogleMapsUrl(foundStop.name, city.name);
+    foundStop.appleMapsUrl = buildAppleMapsUrl(foundStop.name, city.name, foundStop.lat, foundStop.lng);
+
+    if (body.day && sourceDay && sourceDay.label !== body.day) {
+      sourceDay.stops = sourceDay.stops.filter((s) => s.row !== foundStop.row);
+      if (targetDay) {
+        targetDay.stops.push(foundStop);
+        targetDay.stops = sortStopsChronologically(targetDay.stops);
+      } else {
+        city.days.push({ label: body.day, stops: [foundStop] });
+      }
+    } else if (sourceDay) {
+      sourceDay.stops = sortStopsChronologically(sourceDay.stops);
+    }
+  } else if (body.action === 'add') {
+    let day = city.days.find((d) => d.label === body.day);
+    if (!day) {
+      day = { label: body.day, stops: [] };
+      city.days.push(day);
+    }
+    const nextRow = Date.now();
+    const lat = body.lat === undefined || body.lat === '' || body.lat === null ? null : Number(body.lat);
+    const lng = body.lng === undefined || body.lng === '' || body.lng === null ? null : Number(body.lng);
+    day.stops.push({
+      row: nextRow,
+      done: false,
+      time: body.time || 'Flex',
+      name: body.name,
+      mapsUrl: safeHttpsUrl(body.mapsUrl) || buildGoogleMapsUrl(body.name, city.name),
+      appleMapsUrl: buildAppleMapsUrl(body.name, city.name, Number.isFinite(lat) ? lat : null, Number.isFinite(lng) ? lng : null),
+      quickTip: body.quickTip || body.tier || '#3 Flex',
+      tier: body.tier || '#3 Flex',
+      tag: body.tag || 'Shops',
+      fullNotes: body.fullNotes || '',
+      lat: Number.isFinite(lat) ? lat : null,
+      lng: Number.isFinite(lng) ? lng : null,
+      transitNext: body.transitNext || '',
+    });
+    day.stops = sortStopsChronologically(day.stops);
+  } else if (body.action === 'smartAdd') {
+    const day = city.days.find((d) => d.label === body.day);
+    if (!day) throw new Error('Day not found');
+    const st = body.stop || {};
+    const lat = Number.isFinite(Number(st.lat)) && st.lat !== null ? Number(st.lat) : null;
+    const lng = Number.isFinite(Number(st.lng)) && st.lng !== null ? Number(st.lng) : null;
+    (body.shifts || []).forEach((sh) => {
+      const target = day.stops.find((s) => s.row === sh.row);
+      if (target) target.time = sh.to;
+    });
+    const newStop = {
+      row: Date.now(),
+      done: false,
+      time: st.time || 'Flex',
+      name: st.name,
+      mapsUrl: safeHttpsUrl(st.mapsUrl) || buildGoogleMapsUrl(st.name, city.name),
+      appleMapsUrl: buildAppleMapsUrl(st.name, city.name, lat, lng),
+      quickTip: st.quickTip || '',
+      tier: st.tier || '#3 Flex',
+      tag: st.tag || 'Shops',
+      fullNotes: st.fullNotes || '',
+      lat,
+      lng,
+      transitNext: st.transitNext || '',
+      localAdded: true,
+    };
+    const idx = Math.max(0, Math.min(day.stops.length, Number(body.insertIndex) || 0));
+    // The stop before the new one now leads here, so its "next" leg changes
+    if (idx > 0 && body.prevTransit) day.stops[idx - 1].transitNext = body.prevTransit;
+    day.stops.splice(idx, 0, newStop);
+  } else if (body.action === 'move') {
+    for (const day of city.days) {
+      const idx = day.stops.findIndex((s) => s.row === body.row);
+      if (idx >= 0) {
+        const targetIdx = body.direction === 'up' ? idx - 1 : idx + 1;
+        if (targetIdx >= 0 && targetIdx < day.stops.length) {
+          const tmp = day.stops[idx];
+          day.stops[idx] = day.stops[targetIdx];
+          day.stops[targetIdx] = tmp;
+        }
+        break;
+      }
+    }
+  } else if (body.action === 'patch') {
+    let target = null;
+    for (const day of city.days) {
+      target = day.stops.find((st) => st.row === body.row) || null;
+      if (target) break;
+    }
+    if (!target) throw new Error('Stop not found');
+    const f = body.fields || {};
+    ['name', 'quickTip', 'tag', 'fullNotes', 'transitNext', 'mapsUrl'].forEach((k) => {
+      if (typeof f[k] === 'string') target[k] = f[k];
+    });
+    ['lat', 'lng'].forEach((k) => {
+      if (!(k in f)) return;
+      const n = f[k] === null || f[k] === '' ? NaN : Number(f[k]);
+      target[k] = Number.isFinite(n) ? n : null;
+    });
+    if ('name' in f || 'lat' in f || 'mapsUrl' in f) {
+      target.mapsUrl = safeHttpsUrl(target.mapsUrl) || buildGoogleMapsUrl(target.name, city.name);
+      target.appleMapsUrl = buildAppleMapsUrl(target.name, city.name, target.lat, target.lng);
+    }
+    for (const day of city.days) {
+      Object.keys(body.transit || {}).forEach((row) => {
+        const st = day.stops.find((x) => String(x.row) === row);
+        if (st) st.transitNext = body.transit[row];
+      });
+    }
+  } else if (body.action === 'reorder') {
+    const day = city.days.find((d) => d.label === body.day) || city.days.find((d) => d.stops.some((st) => st.row === body.row));
+    if (day) {
+      const idx = day.stops.findIndex((st) => st.row === body.row);
+      if (idx >= 0) {
+        const [moved] = day.stops.splice(idx, 1);
+        const to = Math.max(0, Math.min(day.stops.length, Number(body.toIndex) || 0));
+        day.stops.splice(to, 0, moved);
+      }
+      Object.keys(body.transit || {}).forEach((row) => {
+        const target = day.stops.find((st) => String(st.row) === row);
+        if (target) target.transitNext = body.transit[row];
+      });
+    }
+  } else if (body.action === 'delete') {
+    for (const day of city.days) {
+      day.stops = day.stops.filter((s) => s.row !== body.row);
+    }
+  }
+  return payload;
+}
+
+export function mutateDemo(body) {
+  const payload = applyLocalMutation(loadDemoPayload(), body);
+  payload.updatedAt = new Date().toISOString();
+  saveDemoPayload(payload);
+  S.payload.set(payload);
+  setSyncIndicator('demo', 'Demo');
+  return { ok: true, payload };
+}
+
+export function mutateEncryptedLocal(body) {
+  const saved = loadBundleLocal();
+  const baseUpdatedAt = saved ? saved.baseUpdatedAt : '';
+  const working = (saved && saved.payload) || S.payload.peek();
+  if (!working) throw new Error('No unlocked itinerary loaded');
+  const payload = applyLocalMutation(working, body);
+  if (body.action === 'toggle') {
+    syncDoneMapFromPayload(payload);
+  }
+  saveBundleLocal(baseUpdatedAt, payload);
+  S.payload.set(payload);
+  setSyncIndicator('ok', 'Unlocked');
+  return { ok: true, payload };
+}
+
+export function mutatePreview(body) {
+  const working = S.payload.peek();
+  if (!working) throw new Error('No preview itinerary loaded');
+  const payload = applyLocalMutation(working, body);
+  S.payload.set(payload);
+  setSyncIndicator('info', 'Preview');
+  return { ok: true, payload };
+}
+
+export async function sheetRequest(body) {
+  const res = await fetchJsonWithTimeout(S.config.peek().apiUrl, {
+    method: 'POST',
+    redirect: 'follow',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(Object.assign({}, body, { k: S.config.peek().accessKey })),
+  }, SHEET_POST_TIMEOUT_MS);
+  if (res && res.conflict && res.payload) return res;
+  if (!res || !res.ok) throw new Error((res && res.error) || 'Update failed');
+  return res;
+}
+
+export function applySheetResult(res) {
+  if (res && res.payload) {
+    S.payload.set(res.payload);
+    saveLiveCache(res.payload);
+  }
+  setSyncIndicator('ok', 'Synced');
+  if (res && res.conflict) {
+    showToast('Refreshed: Sheet had a newer change');
+    return;
+  }
+  S.lastSyncedAt.set(new Date());
+}
+
+export async function postMutation(body) {
+  if (S.previewMode.peek()) {
+    return mutatePreview(body);
+  }
+  if (S.config.peek().apiUrl) {
+    setSyncIndicator('busy', 'Saving...');
+    try {
+      const res = await sheetRequest(body);
+      applySheetResult(res);
+      return res;
+    } catch (err) {
+      setSyncIndicator('err', 'Save error');
+      showToast(`Could not save: ${err.message || err}`);
+      throw err;
+    }
+  }
+  if (S.bundleKey.peek()) {
+    return mutateEncryptedLocal(body);
+  }
+  return mutateDemo(body);
+}
+
+// Local copies and updated Apps Script take the exact new position in one step.
+// Older Sheet deployments without `reorder` fall back automatically to
+// step-by-step `move`, advancing the row index after each step.
+export async function persistReorder(body, from, to) {
+  if (S.previewMode.peek() || !S.config.peek().apiUrl) return postMutation(body);
+  applyLocalMutation(S.payload.peek(), body);
+  S.payload.set(S.payload.peek());
+  setSyncIndicator('busy', 'Saving...');
+  try {
+    let res = null;
+    try {
+      res = await sheetRequest({
+        action: 'reorder',
+        city: body.city,
+        day: body.day,
+        row: body.row,
+        targetRow: body.targetRow,
+        expectedName: body.expectedName,
+        transit: body.transit || {},
+      });
+    } catch (err) {
+      if (!/unsupported action/i.test(String((err && err.message) || err))) throw err;
+      const direction = to > from ? 'down' : 'up';
+      const delta = to > from ? 1 : -1;
+      let curRow = body.row;
+      for (let i = 0; i < Math.abs(to - from); i += 1) {
+        res = await sheetRequest({
+          action: 'move',
+          city: body.city,
+          row: curRow,
+          expectedName: body.expectedName,
+          direction,
+        });
+        if (res.conflict) break;
+        curRow = (res && res.row) || (curRow + delta);
+      }
+    }
+    applySheetResult(res);
+    return res;
+  } catch (err) {
+    setSyncIndicator('err', 'Save error');
+    showToast(`Could not save: ${err.message || err}`);
+    throw err;
+  }
+}
+
+// A leg written for the old neighbour no longer fits after a move. Estimate
+// the changed legs from the pins (or clear them) and keep the originals so
+// Undo can restore them.
+export function reorderTransit(stops, from, to, before) {
+  const next = stops.slice();
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved);
+  const out = {};
+  next.forEach((st, i) => {
+    const oldNext = stops[stops.indexOf(st) + 1] || null;
+    const newNext = next[i + 1] || null;
+    if (oldNext === newNext) return;
+    before[st.row] = st.transitNext || '';
+    out[st.row] = newNext ? estimateLeg(st, newNext) : '';
+  });
+  return out;
+}
+
+// Fields for swapping alternative `index` into `stop`: legs out of and into
+// the slot are re-estimated from the pins when the place moves.
+export function planSwap(stop, stops, index) {
+  const res = CityAlternatives.swap(stop, index);
+  if (!res) return null;
+  const at = stops.indexOf(stop);
+  const prev = at > 0 ? stops[at - 1] : null;
+  const next = at >= 0 && at < stops.length - 1 ? stops[at + 1] : null;
+  const placed = Object.assign({}, stop, res.fields);
+  const fields = Object.assign({}, res.fields, {
+    transitNext: next ? res.nextLeg || estimateLeg(placed, next) || stop.transitNext || '' : res.nextLeg,
+  });
+  const prevLeg = prev && hasCoords(prev) && hasCoords(placed) ? estimateLeg(prev, placed) : '';
+  const prevPatch = prevLeg ? { row: prev.row, name: prev.name, mapsUrl: prev.mapsUrl, transitNext: prevLeg } : null;
+  return { res, prev, placed, fields, prevPatch };
+}
+
+// Swaps and alternative edits touch a few fields of one stop, and maybe the
+// leg of the stop before it. Local copies take it in one step; the Sheet
+// gets an edit per row, shown at once and confirmed by the reply.
+export async function persistPatch(cityName, target, fields, prevPatch) {
+  const body = {
+    action: 'patch', city: cityName, row: target.row, expectedName: target.name, fields,
+    transit: prevPatch ? { [prevPatch.row]: prevPatch.transitNext } : {},
+  };
+  if (S.previewMode.peek() || !S.config.peek().apiUrl) return postMutation(body);
+  // The optimistic update below renames the stop in place, so read what
+  // the Sheet row holds now first.
+  const sheetEdit = Object.assign({ action: 'edit', city: cityName, row: target.row, expectedName: target.name, mapsUrl: target.mapsUrl || '' }, fields);
+  applyLocalMutation(S.payload.peek(), body);
+  S.payload.set(S.payload.peek());
+  setSyncIndicator('busy', 'Saving...');
+  try {
+    let res = await sheetRequest(sheetEdit);
+    if (!res.conflict && prevPatch) {
+      res = await sheetRequest({ action: 'edit', city: cityName, row: prevPatch.row, expectedName: prevPatch.name, transitNext: prevPatch.transitNext, mapsUrl: prevPatch.mapsUrl || '' });
+    }
+    applySheetResult(res);
+    return res;
+  } catch (err) {
+    setSyncIndicator('err', 'Save error');
+    showToast(`Could not save: ${err.message || err}`);
+    throw err;
+  }
+}

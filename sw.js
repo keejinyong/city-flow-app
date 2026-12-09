@@ -1,25 +1,35 @@
 // City Flow service worker.
 //
-// The app shell opens from the cache straight away and refreshes itself in
-// the background, so a home-screen launch never waits on hotel or bus Wi-Fi.
-// The trip bundle goes network-first, because the app keeps its own saved
-// copy and wants the newest one when it can get it.
+// The app shell opens straight from the versioned cache so a home-screen launch
+// never waits on hotel or bus Wi-Fi and never mixes half-old/half-new modules
+// across deploys. New deploys install every shell asset atomically with
+// cache: 'reload' under a bumped CACHE_NAME. The trip bundle goes network-first
+// because the app keeps its own saved copy and wants the newest one when online.
 //
 // City Flow and Live Weather share one GitHub Pages origin, so they also
 // share Cache Storage. Only ever delete caches with this app's own prefix.
 const CACHE_PREFIX = 'city-flow-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}v17`;
+const CACHE_NAME = `${CACHE_PREFIX}v18`;
 const SHELL_ASSETS = [
   './',
   './index.html',
   './styles.css',
   './vendor/leaflet/leaflet.css',
   './vendor/leaflet/leaflet.js',
+  './geo.js',
   './reactive.js',
   './place-planner.js',
   './alternatives.js',
   './place-lookup.js',
-  './app.js',
+  './src/dom.js',
+  './src/demo.js',
+  './src/store.js',
+  './src/format.js',
+  './src/sync.js',
+  './src/timeline.js',
+  './src/map.js',
+  './src/modals.js',
+  './src/main.js',
   './manifest.webmanifest',
   './icon.svg',
   './icon-192.png',
@@ -29,7 +39,11 @@ const NETWORK_FIRST = ['data.enc.json'];
 const NETWORK_TIMEOUT_MS = 6000;
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS)));
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) =>
+      cache.addAll(SHELL_ASSETS.map((path) => new Request(path, { cache: 'reload' })))
+    )
+  );
   self.skipWaiting();
 });
 
@@ -63,10 +77,19 @@ async function fromCache(req) {
 }
 
 async function fetchAndStore(req, timeoutMs) {
-  const ctrl = new AbortController();
-  const timer = timeoutMs ? setTimeout(() => ctrl.abort(), timeoutMs) : 0;
+  let signal;
+  let timer = 0;
+  if (timeoutMs > 0) {
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      signal = AbortSignal.timeout(timeoutMs);
+    } else {
+      const ctrl = new AbortController();
+      timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      signal = ctrl.signal;
+    }
+  }
   try {
-    const resp = await fetch(req.url, { cache: 'no-cache', credentials: 'same-origin', signal: ctrl.signal });
+    const resp = await fetch(req.url, { cache: 'no-cache', credentials: 'same-origin', signal });
     if (resp && resp.ok && resp.type === 'basic') {
       const cache = await caches.open(CACHE_NAME);
       await cache.put(cacheKey(req), resp.clone());
@@ -95,7 +118,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  const refresh = fetchAndStore(req, 0);
-  event.waitUntil(refresh.catch(() => undefined));
-  event.respondWith(fromCache(req).then((cached) => cached || refresh));
+  // Pure cache-first for versioned shell assets: avoids mixed-version cache
+  // skew on flaky connections while still caching any uncached asset once.
+  event.respondWith(fromCache(req).then((cached) => cached || fetchAndStore(req, 0)));
 });
