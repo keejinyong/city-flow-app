@@ -491,10 +491,13 @@ export function loadLiveCache() {
   }
 }
 
-export function buildApiGetUrl(apiUrl, accessKey) {
+// `fresh` asks the script to skip its short payload cache: the sync button
+// should always show edits typed straight into the Sheet.
+export function buildApiGetUrl(apiUrl, accessKey, fresh) {
   const url = new URL(apiUrl);
   url.searchParams.set('api', '1');
   url.searchParams.set('k', accessKey || '');
+  if (fresh) url.searchParams.set('fresh', '1');
   return url.toString();
 }
 
@@ -507,7 +510,7 @@ export async function fetchLivePayload(quiet) {
   }
   setSyncIndicator('busy', 'Syncing...');
   try {
-    const data = await fetchJsonWithTimeout(buildApiGetUrl(S.config.peek().apiUrl, S.config.peek().accessKey), {
+    const data = await fetchJsonWithTimeout(buildApiGetUrl(S.config.peek().apiUrl, S.config.peek().accessKey, !quiet), {
       method: 'GET',
       redirect: 'follow',
     }, SHEET_GET_TIMEOUT_MS);
@@ -890,6 +893,26 @@ export async function persistReorder(body, from, to) {
     showToast(`Could not save: ${err.message || err}`);
     throw err;
   }
+}
+
+// Undo puts back the legs a move changed. With the Sheet every stop between
+// the two positions shifts a row, so the saved legs (keyed by the rows before
+// the move) are mapped to the rows those stops have now.
+export function undoTransit(before, oldStops, cityName, dayLabel) {
+  const payload = S.payload.peek();
+  const c = payload && (payload.cities || []).find((x) => x.name === cityName);
+  const d = c && (c.days || []).find((x) => x.label === dayLabel);
+  if (!d) return {};
+  const out = {};
+  const taken = new Set();
+  Object.keys(before).forEach((row) => {
+    const st = oldStops.find((x) => String(x.row) === row);
+    const now = st && d.stops.find((x) => x.name === st.name && !taken.has(x.row));
+    if (!now) return;
+    taken.add(now.row);
+    out[now.row] = before[row];
+  });
+  return out;
 }
 
 // A leg written for the old neighbour no longer fits after a move. Estimate
