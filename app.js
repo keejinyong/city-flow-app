@@ -85,6 +85,24 @@
   let dayPickedByUser = false;
   let selectSource = '';
 
+  /* ---------- Network ---------- */
+  const SHEET_GET_TIMEOUT_MS = 20000;
+  // Saves get longer: cutting a slow write short could make you retry an edit that already landed.
+  const SHEET_POST_TIMEOUT_MS = 30000;
+  const BUNDLE_TIMEOUT_MS = 12000;
+
+  // Gives up after `ms` so weak hotel or bus Wi-Fi falls back to the saved
+  // trip instead of hanging. The timer stays armed while the body downloads;
+  // aborting a finished request does nothing.
+  function fetchWithTimeout(url, options, ms) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), ms);
+    return fetch(url, Object.assign({}, options, { signal: ctrl.signal })).catch((err) => {
+      clearTimeout(timer);
+      throw ctrl.signal.aborted ? new Error(`Timed out after ${Math.round(ms / 1000)}s`) : err;
+    });
+  }
+
   /* ---------- Tiny DOM helpers ---------- */
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const $ = (id) => document.getElementById(id);
@@ -1588,10 +1606,10 @@
     }
     setSyncIndicator('busy', 'Syncing...');
     try {
-      const resp = await fetch(buildApiGetUrl(S.config.peek().apiUrl, S.config.peek().accessKey), {
+      const resp = await fetchWithTimeout(buildApiGetUrl(S.config.peek().apiUrl, S.config.peek().accessKey), {
         method: 'GET',
         redirect: 'follow',
-      });
+      }, SHEET_GET_TIMEOUT_MS);
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status}`);
       }
@@ -1628,7 +1646,7 @@
     }
     setSyncIndicator('busy', 'Unlocking...');
     try {
-      const resp = await fetch('./data.enc.json', { cache: 'no-cache' });
+      const resp = await fetchWithTimeout('./data.enc.json', { cache: 'no-cache' }, BUNDLE_TIMEOUT_MS);
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status}`);
       }
@@ -1880,12 +1898,12 @@
   }
 
   async function sheetRequest(body) {
-    const resp = await fetch(S.config.peek().apiUrl, {
+    const resp = await fetchWithTimeout(S.config.peek().apiUrl, {
       method: 'POST',
       redirect: 'follow',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify(Object.assign({}, body, { k: S.config.peek().accessKey })),
-    });
+    }, SHEET_POST_TIMEOUT_MS);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const res = await resp.json();
     if (res && res.conflict && res.payload) return res;
@@ -4560,10 +4578,17 @@
     });
   }
 
+  // The service worker serves the app from cache and updates in the
+  // background. When a new version takes over, offer a reload instead of
+  // swapping the page out from under an open edit.
   function registerServiceWorker() {
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
-    }
+    if (!('serviceWorker' in navigator)) return;
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController) return;
+      showToast('City Flow updated', 'ok', { label: 'Reload', run: () => window.location.reload() });
+    });
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
   function init() {

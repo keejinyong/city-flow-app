@@ -477,6 +477,8 @@ body[data-tab="map"] .topbar {
 .day-strip {
   display: flex;
   gap: 8px;
+  /* Hold one row of 68px tiles before the trip loads, so nothing jumps */
+  min-height: 74px;
   overflow-x: auto;
   padding: 2px var(--gutter) 4px;
   scroll-snap-type: x proximity;
@@ -2492,6 +2494,15 @@ body.drag-settle .stop-body-wrap { transition: none !important; }
 body[data-booting] *,
 body[data-booting] *::before,
 body[data-booting] *::after { transition: none !important; }
+
+/* Keep the half-built page out of sight until the first render, so cards
+   don't paint empty and then jump. If the script never finishes, the page
+   still appears after 4 seconds. */
+body[data-booting] .workspace {
+  visibility: hidden;
+  animation: cf-boot-reveal 0s linear 4s forwards;
+}
+@keyframes cf-boot-reveal { to { visibility: visible; } }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
