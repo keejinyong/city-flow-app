@@ -23,6 +23,8 @@
   const BUNDLE_DONE_STORAGE = 'cityflow_bundle_done_v1';
   const THEME_KEY = 'cityflow_theme';
   const WIDE_QUERY = '(min-width: 820px)';
+  // Scroll distance before the phone header may slide its title row away.
+  const COMPACT_HEADER_AFTER_PX = 96;
   // Sibling app on the same GitHub Pages site, resolved at runtime so no account name lives in the code
   const WEATHER_APP_URL = new URL('../weather/', window.location.href).href;
 
@@ -2714,6 +2716,8 @@
 
     effect(() => {
       const L = live();
+      // Days other than today get a shorter card on phones (see .day-hero.is-compact).
+      $('day-hero').classList.toggle('is-compact', !L);
       if (!L) {
         setHidden(liveEl, true);
         setHidden($('hero-dir'), true);
@@ -3883,8 +3887,15 @@
   function syncTopbarHeightVar() {
     const topbar = $('topbar');
     if (topbar) {
-      const hgt = Math.ceil(topbar.getBoundingClientRect().height);
+      const hgt = Math.ceil(topbar.offsetHeight);
       if (hgt > 0) document.documentElement.style.setProperty('--topbar-h', `${hgt}px`);
+      // How far the compact header slides up: the title row plus the gap
+      // above the day strip, so the day tiles land where the row was.
+      const strip = topbar.querySelector('.day-strip-wrap');
+      if (strip) {
+        const slide = Math.ceil(strip.offsetTop - parseFloat(getComputedStyle(topbar).paddingTop || '0'));
+        if (slide > 0) document.documentElement.style.setProperty('--topbar-slide', `${slide}px`);
+      }
     }
   }
 
@@ -4565,9 +4576,29 @@
       }).observe(mapEl);
     }
 
-    // Header gains a hairline and a denser glass once content scrolls under it
-    const onScroll = () => document.body.classList.toggle('is-scrolled', window.scrollY > 4);
+    // Header gains a hairline and a denser glass once content scrolls under it.
+    // On phones (CSS decides where it applies), the title row also slides away
+    // while you read down the timeline and comes back on any scroll up.
+    let lastScrollY = window.scrollY;
+    const setCompactHeader = (on) => document.body.classList.toggle('header-compact', on);
+    const onScroll = () => {
+      const y = window.scrollY;
+      document.body.classList.toggle('is-scrolled', y > 4);
+      if (y < COMPACT_HEADER_AFTER_PX) {
+        setCompactHeader(false);
+        lastScrollY = y;
+        return;
+      }
+      // Ignore the iOS bounce at the bottom of the page, which reads as a scroll up.
+      const maxY = document.documentElement.scrollHeight - window.innerHeight;
+      if (y > maxY - 2) return;
+      const dy = y - lastScrollY;
+      if (Math.abs(dy) < 8) return;
+      setCompactHeader(dy > 0);
+      lastScrollY = y;
+    };
     window.addEventListener('scroll', onScroll, { passive: true });
+    $('topbar').addEventListener('focusin', () => setCompactHeader(false));
     onScroll();
 
     // A minute clock drives the live Now / Up next state
