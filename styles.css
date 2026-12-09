@@ -2513,6 +2513,34 @@ body[data-booting] .workspace {
   }
 }
 
+/* ---------- Phones: compact header and day card ---------- */
+
+/* Scrolling down slides the title row up behind the status bar so only the
+   day strip stays; scrolling up brings it back. A transform keeps the page
+   from reflowing, which matters on iOS where there is no scroll anchoring. */
+@media (max-width: 819px) {
+  .topbar {
+    transition: border-color 0.25s ease, box-shadow 0.25s ease, background-color 0.25s ease, transform 0.28s var(--ease-out);
+  }
+  .topbar-row { transition: opacity 0.2s ease, visibility 0s linear 0s; }
+  body.header-compact:not([data-tab="map"]) .topbar {
+    transform: translateY(calc(-1 * var(--topbar-slide, 64px)));
+  }
+  body.header-compact:not([data-tab="map"]) .topbar-row {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.2s ease, visibility 0s linear 0.2s;
+  }
+
+  /* Days other than today: no live row, so a shorter card gets the first
+     stops on screen sooner. */
+  .day-hero.is-compact { min-height: 0; }
+  .day-hero.is-compact .hero-content { padding: 16px 18px 14px; }
+  .day-hero.is-compact .hero-eyebrow { margin-bottom: 4px; }
+  .day-hero.is-compact .hero-title { margin-bottom: 10px; font-size: 27px; }
+}
+
 /* ---------- Narrow phones ---------- */
 
 @media (max-width: 370px) {
