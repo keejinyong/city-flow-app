@@ -15,7 +15,7 @@ import {
   decodePreviewParam, applyPreviewPayload, loadPreviewJsonText,
   checkHashAutoConnect, buildPartnerShareUrl, buildMagicLinkUrl,
   buildWeatherSheetSyncUrl, fetchLivePayload, fetchEncryptedBundle,
-  postMutation, persistReorder, reorderTransit, planSwap, persistPatch, logAltOp,
+  postMutation, persistReorder, reorderTransit, undoTransit, planSwap, persistPatch, logAltOp,
 } from './sync.js';
 import {
   MODALS, viewTheme, viewTopbar, viewSync, viewDayStrip, viewHero, viewAlert,
@@ -97,6 +97,7 @@ const actions = {
     if (from < 0 || to === from) return;
     const origRow = stop.row;
     const targetRow = d.stops[to].row;
+    const oldStops = d.stops.slice();
     const before = {};
     const transit = reorderTransit(d.stops, from, to, before);
     const body = {
@@ -111,7 +112,10 @@ const actions = {
         showToast(`Moved ${label} to stop ${to + 1}`, 'ok', {
           label: 'Undo',
           run: () => persistReorder(
-            Object.assign({}, body, { row: movedRow, targetRow: origRow, toIndex: from, transit: before }),
+            Object.assign({}, body, {
+              row: movedRow, targetRow: origRow, toIndex: from,
+              transit: undoTransit(before, oldStops, c.name, d.label),
+            }),
             to,
             from
           ).catch(() => {}),

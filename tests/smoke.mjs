@@ -223,12 +223,17 @@ async function run() {
     cdp.on('Fetch.requestPaused', async (ev) => {
       // 1x1 transparent PNG for map tiles or empty 204 for anything else external
       const png1x1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
-      await cdp.send('Fetch.fulfillRequest', {
-        requestId: ev.requestId,
-        responseCode: 200,
-        responseHeaders: [{ name: 'Content-Type', value: 'image/png' }],
-        body: png1x1,
-      });
+      try {
+        await cdp.send('Fetch.fulfillRequest', {
+          requestId: ev.requestId,
+          responseCode: 200,
+          responseHeaders: [{ name: 'Content-Type', value: 'image/png' }],
+          body: png1x1,
+        });
+      } catch (_err) {
+        // The page can cancel a tile request (zoom, reload) before it is answered;
+        // Chrome then reports "Invalid InterceptionId". That is not a test failure.
+      }
     });
 
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
