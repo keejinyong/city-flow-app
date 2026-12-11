@@ -407,12 +407,12 @@
             <span class="settings-icon"><svg class="i" aria-hidden="true"><use href="#i-lock"/></svg></span>
             <div>
               <strong>Private trip passkey</strong>
-              <span>Open your 1-tap magic link once, or paste the passkey here.</span>
+              <span>Open your 1-tap magic link in Safari, or paste the magic link or passkey here.</span>
             </div>
           </div>
           <label class="field">
-            <span>Passkey (base64url)</span>
-            <input type="password" id="conn-bundle-key" autocomplete="off" placeholder="Paste passkey or use magic link">
+            <span>Magic link or passkey</span>
+            <input type="password" id="conn-bundle-key" autocomplete="off" placeholder="Paste magic link or passkey">
           </label>
           <div class="btn-row">
             <button type="button" class="btn btn-primary" id="unlock-bundle-btn">Unlock private trip</button>
@@ -420,7 +420,7 @@
             <button type="button" class="btn btn-soft" id="reset-bundle-local-btn" hidden>Reset local edits</button>
           </div>
           <div class="share-preview" id="magic-preview" hidden></div>
-          <p class="fine-print">Your itinerary stays encrypted and is decrypted only in this browser. The passkey is saved only in this browser.</p>
+          <p class="fine-print">Your itinerary stays encrypted and is decrypted only in this browser. Saved only on this device.</p>
         </div>
 
         <details class="disclosure" id="places-key-details">

@@ -17,7 +17,7 @@ import {
   timeParts, hopMode, hopParts, MODE_WORD, MODE_TITLE, ratingValue, starsMeter, factIcon, cityLabel,
   formatClock, plural, humanizeMins, HERO_MOODS, firstPhotoOfDay,
 } from './format.js';
-import { buildWeatherCitiesUrl, buildMagicLinkUrl, buildPartnerShareUrl } from './sync.js';
+import { buildWeatherCitiesUrl, buildMagicLinkUrl, buildPartnerShareUrl, isStandalonePwa } from './sync.js';
 
 export function viewTheme() {
   effect(() => {
@@ -951,7 +951,12 @@ export function viewInfo() {
       setHidden(shareBtn, true);
       setHidden(wa, true);
     } else {
-      setText(detail, 'You are looking at a sample Tokyo itinerary saved in this browser. Open your magic link or paste the passkey to see your private trip.');
+      setText(
+        detail,
+        isStandalonePwa()
+          ? 'This Home Screen app has its own storage. Tap Unlock private trip below and paste your magic link (or re-add from Safari after unlocking).'
+          : 'You are looking at a sample Tokyo itinerary saved in this browser. Open your magic link or paste the link or passkey in Settings to see your private trip.'
+      );
       label(connectBtn, 'Unlock private trip');
       setHidden(shareBtn, true);
       setHidden(wa, true);

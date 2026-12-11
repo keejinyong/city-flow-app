@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -30,11 +31,17 @@ function findChrome() {
   return null;
 }
 
-function startStaticServer(rootDir) {
+function startStaticServer(rootDir, overrides = {}) {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
       const urlPath = new URL(req.url, 'http://127.0.0.1').pathname;
       const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
+      if (Object.prototype.hasOwnProperty.call(overrides, rel)) {
+        const ext = path.extname(rel);
+        res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+        res.end(overrides[rel]);
+        return;
+      }
       const full = path.resolve(rootDir, rel);
       if (!full.startsWith(rootDir) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
         res.writeHead(404);
@@ -193,10 +200,62 @@ function makePreviewToken() {
   return 'gz:' + gz.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+function makeEncryptedFixture() {
+  const keyBuf = crypto.randomBytes(32);
+  const keyB64Url = keyBuf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const iv = crypto.randomBytes(12);
+  const payload = {
+    version: 1,
+    updatedAt: '2026-12-11T00:00:00Z',
+    cities: [
+      {
+        name: 'Osaka (Private)',
+        dateRange: '14–15 Dec 2026',
+        alert: '',
+        skips: [],
+        days: [
+          {
+            label: 'Mon 14 Dec · Namba',
+            stops: [
+              {
+                row: 1,
+                time: '09:00-10:00',
+                name: 'Kuromon Market: Morning walk',
+                tier: '#1 Must',
+                tag: 'Food',
+                quickTip: 'Go early.',
+                fullNotes: '4.4★ (12,000) | Fresh market stalls.',
+                transitNext: '',
+                lat: 34.6654,
+                lng: 135.5063,
+                mapsUrl: 'https://www.google.com/maps/search/?api=1&query=34.6654,135.5063',
+                done: false,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const cipher = crypto.createCipheriv('aes-256-gcm', keyBuf, iv);
+  const enc = Buffer.concat([cipher.update(JSON.stringify(payload), 'utf8'), cipher.final()]);
+  const ct = Buffer.concat([enc, cipher.getAuthTag()]);
+  return {
+    keyB64Url,
+    bundleJson: JSON.stringify({
+      alg: 'AES-GCM',
+      iv: iv.toString('base64'),
+      ct: ct.toString('base64'),
+      updatedAt: payload.updatedAt,
+    }),
+  };
+}
+
 async function run() {
   const chrome = findChrome();
   assert.ok(chrome, 'Chrome/Chromium binary not found');
-  const { server, baseUrl } = await startStaticServer(ROOT);
+  const encFixture = makeEncryptedFixture();
+  const { server, baseUrl } = await startStaticServer(ROOT, { 'data.enc.json': encFixture.bundleJson });
   const cdp = await launchCdp(chrome);
   const errors = [];
 
@@ -337,9 +396,75 @@ async function run() {
     const demoAfterPreviewEdit = await evalJs(`localStorage.getItem('cityflow_demo_v1')`);
     assert.equal(demoAfterPreviewEdit, demoBeforePreviewEdit, 'Preview reorder must not touch Demo storage');
 
+    // 5. Magic link unlock in browser tab -> mirrors key to handoff cookie & scrubs #k=
+    await cdp.send('Page.navigate', { url: 'about:blank' });
+    await cdp.send('Page.navigate', { url: `${baseUrl}/#k=${encFixture.keyB64Url}` });
+    await waitFor(`document.getElementById('mode-badge')?.textContent?.trim() === 'Private' && document.getElementById('brand-title')?.textContent?.trim() === 'Osaka (Private)'`);
+    const tabUnlock = await evalJs(`({
+      hashCleared: window.location.hash === '',
+      lsKey: localStorage.getItem('cityflow_bundle_key_v1'),
+      hasCookie: document.cookie.includes('cityflow_bundle_key_v1='),
+      stop: document.querySelector('.tl-item .stop-name')?.textContent?.trim(),
+    })`);
+    assert.equal(tabUnlock.hashCleared, true, 'Expected #k hash to be scrubbed');
+    assert.equal(tabUnlock.lsKey, encFixture.keyB64Url, 'Expected passkey saved in localStorage');
+    assert.equal(tabUnlock.hasCookie, true, 'Expected passkey mirrored to handoff cookie in browser tab');
+    assert.ok(tabUnlock.stop?.includes('Kuromon Market'), `Unexpected unlocked stop: ${tabUnlock.stop}`);
+
+    // 6. Simulated iOS Home Screen PWA launch: isolated empty localStorage, copied cookie, navigator.standalone = true
+    await evalJs(`localStorage.clear()`);
+    const standaloneScript = await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `Object.defineProperty(window.navigator, 'standalone', { value: true, configurable: true });`,
+    });
+    await cdp.send('Page.navigate', { url: 'about:blank' });
+    await cdp.send('Page.navigate', { url: `${baseUrl}/` });
+    await waitFor(`document.getElementById('mode-badge')?.textContent?.trim() === 'Private' && document.getElementById('brand-title')?.textContent?.trim() === 'Osaka (Private)'`);
+    const pwaUnlock = await evalJs(`({
+      lsKey: localStorage.getItem('cityflow_bundle_key_v1'),
+      hasCookie: document.cookie.includes('cityflow_bundle_key_v1='),
+      stop: document.querySelector('.tl-item .stop-name')?.textContent?.trim(),
+    })`);
+    assert.equal(pwaUnlock.lsKey, encFixture.keyB64Url, 'Expected PWA to migrate passkey from handoff cookie into localStorage');
+    assert.equal(pwaUnlock.hasCookie, false, 'Expected PWA to clear handoff cookie after importing into localStorage');
+    assert.ok(pwaUnlock.stop?.includes('Kuromon Market'), `Unexpected PWA stop: ${pwaUnlock.stop}`);
+
+    // 7. Disconnect clears storage, shows standalone Demo hint, and pasting full WhatsApp magic link unlocks
+    await evalJs(`document.getElementById('connect-btn').click()`);
+    await waitFor(`document.getElementById('connect-modal-backdrop')?.dataset.open === 'true'`);
+    await evalJs(`document.getElementById('disconnect-btn').click()`);
+    await waitFor(`document.getElementById('mode-badge')?.textContent?.trim() === 'Demo'`);
+    const afterDisconnect = await evalJs(`({
+      lsKey: localStorage.getItem('cityflow_bundle_key_v1'),
+      hasCookie: document.cookie.includes('cityflow_bundle_key_v1='),
+      detail: document.getElementById('sync-detail-text')?.textContent?.trim(),
+    })`);
+    assert.equal(afterDisconnect.lsKey, null, 'Expected disconnect to clear localStorage key');
+    assert.equal(afterDisconnect.hasCookie, false, 'Expected disconnect to clear handoff cookie');
+    assert.match(afterDisconnect.detail || '', /Home Screen app has its own storage/, 'Expected standalone Demo hint');
+
+    const whatsappMsg = `Osaka itinerary and map (open in Safari):\n${baseUrl}/#k=${encFixture.keyB64Url}`;
+    await evalJs(`(() => {
+      document.getElementById('connect-btn').click();
+      const input = document.getElementById('conn-bundle-key');
+      input.value = ${JSON.stringify(whatsappMsg)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await waitFor(`!document.getElementById('magic-preview').hidden`);
+    await evalJs(`document.getElementById('unlock-bundle-btn').click()`);
+    await waitFor(`document.getElementById('mode-badge')?.textContent?.trim() === 'Private' && document.getElementById('brand-title')?.textContent?.trim() === 'Osaka (Private)'`);
+    const pastedUnlock = await evalJs(`({
+      lsKey: localStorage.getItem('cityflow_bundle_key_v1'),
+      hasCookie: document.cookie.includes('cityflow_bundle_key_v1='),
+    })`);
+    assert.equal(pastedUnlock.lsKey, encFixture.keyB64Url, 'Expected pasted magic link to extract and save passkey');
+    assert.equal(pastedUnlock.hasCookie, false, 'Expected standalone unlock not to leave a cookie behind');
+    if (standaloneScript && standaloneScript.identifier) {
+      await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: standaloneScript.identifier });
+    }
+
     assert.deepEqual(errors, [], `Browser errors detected:\n${errors.join('\n')}`);
     console.log(
-      `PASS smoke: ${demoState.title} (${demoState.stops.length} stops, reorder+Undo ok, Leaflet pins ok, #preview=gz ok, CLS ${demoState.cls.toFixed(4)})`
+      `PASS smoke: ${demoState.title} (${demoState.stops.length} stops, reorder+Undo ok, Leaflet pins ok, #preview=gz ok, PWA cookie handoff + paste unlock ok, CLS ${demoState.cls.toFixed(4)})`
     );
   } finally {
     cdp.close();

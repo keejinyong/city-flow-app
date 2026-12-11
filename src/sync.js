@@ -38,27 +38,113 @@ export async function fetchJsonWithTimeout(url, options, ms) {
   }
 }
 
-export function loadStoredConfig() {
+// iOS Home Screen web apps start with an isolated localStorage, but since iOS 17.2
+// WebKit copies first-party cookies once at Add to Home Screen time. Mirroring the
+// unlock key to a path-scoped cookie in browser tabs lets the installed PWA open
+// already unlocked, then clear its copy of the cookie after saving to localStorage.
+const COOKIE_MAX_AGE_SEC = 60 * 60 * 24 * 7;
+
+export function isStandalonePwa() {
+  return Boolean(
+    (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
+    || window.navigator.standalone === true
+  );
+}
+
+function cookieBasePath() {
+  const p = (window.location && window.location.pathname) || '/';
+  return p.replace(/[^/]*$/, '') || '/';
+}
+
+function readCookie(name) {
   try {
-    const raw = localStorage.getItem(CONFIG_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      const safeApi = safeHttpsUrl(parsed.apiUrl || '');
-      if (safeApi) {
-        S.config.set({ apiUrl: safeApi, accessKey: String(parsed.accessKey || '') });
+    const prefix = `${name}=`;
+    const parts = String(document.cookie || '').split(';');
+    for (const part of parts) {
+      const trimmed = part.trim();
+      if (trimmed.startsWith(prefix)) {
+        return decodeURIComponent(trimmed.slice(prefix.length));
       }
     }
   } catch (_err) {
-    // Ignore corrupt config
+    // Ignore unreadable or malformed cookie
+  }
+  return '';
+}
+
+function writeCookie(name, value) {
+  try {
+    const secure = window.location.protocol === 'https:' ? '; Secure' : '';
+    document.cookie = `${name}=${encodeURIComponent(value)}; path=${cookieBasePath()}; max-age=${COOKIE_MAX_AGE_SEC}; SameSite=Lax${secure}`;
+  } catch (_err) {
+    // Ignore blocked cookies
+  }
+}
+
+function clearCookie(name) {
+  try {
+    const secure = window.location.protocol === 'https:' ? '; Secure' : '';
+    document.cookie = `${name}=; path=${cookieBasePath()}; max-age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax${secure}`;
+  } catch (_err) {
+    // Ignore blocked cookies
+  }
+}
+
+function parseConfigJson(raw) {
+  if (!raw) return null;
+  const parsed = JSON.parse(raw);
+  const safeApi = safeHttpsUrl(parsed && parsed.apiUrl);
+  if (!safeApi) return null;
+  return { apiUrl: safeApi, accessKey: String((parsed && parsed.accessKey) || '') };
+}
+
+export function loadStoredConfig() {
+  const standalone = isStandalonePwa();
+  try {
+    const cfg = parseConfigJson(localStorage.getItem(CONFIG_KEY));
+    if (cfg) {
+      S.config.set(cfg);
+      if (standalone) clearCookie(CONFIG_KEY);
+      else writeCookie(CONFIG_KEY, JSON.stringify(cfg));
+      return;
+    }
+  } catch (_err) {
+    // Ignore corrupt config in localStorage and fall back to handoff cookie
+  }
+  try {
+    const cfg = parseConfigJson(readCookie(CONFIG_KEY));
+    if (cfg) {
+      S.config.set(cfg);
+      try {
+        localStorage.setItem(CONFIG_KEY, JSON.stringify(cfg));
+      } catch (_err) {
+        // Storage unavailable (private mode); config still applies for this session
+      }
+      if (standalone) clearCookie(CONFIG_KEY);
+    }
+  } catch (_err) {
+    // Ignore corrupt handoff cookie
   }
 }
 
 export function saveStoredConfig(apiUrl, accessKey) {
   S.config.set({ apiUrl, accessKey });
   if (apiUrl) {
-    localStorage.setItem(CONFIG_KEY, JSON.stringify(S.config.peek()));
+    const serialized = JSON.stringify(S.config.peek());
+    try {
+      localStorage.setItem(CONFIG_KEY, serialized);
+    } catch (_err) {
+      // Ignore storage quota/private mode errors
+    }
+    if (isStandalonePwa()) clearCookie(CONFIG_KEY);
+    else writeCookie(CONFIG_KEY, serialized);
   } else {
-    localStorage.removeItem(CONFIG_KEY);
+    try {
+      localStorage.removeItem(CONFIG_KEY);
+    } catch (_err) {
+      // Ignore storage errors
+    }
+    clearCookie(CONFIG_KEY);
   }
 }
 
@@ -90,22 +176,104 @@ export function isValidBundleKey(rawKey) {
   }
 }
 
+export function extractBundleKey(rawInput) {
+  const text = String(rawInput || '').trim();
+  if (!text) return '';
+  if (isValidBundleKey(text)) return text;
+  const urlMatch = text.match(/https?:\/\/[^\s]+/i);
+  if (urlMatch) {
+    try {
+      const u = new URL(urlMatch[0]);
+      const hashParams = new URLSearchParams((u.hash || '').replace(/^#/, ''));
+      if (!hashParams.get('api')) {
+        const fromUrl = (hashParams.get('k') || u.searchParams.get('k') || '').trim();
+        if (fromUrl && isValidBundleKey(fromUrl)) return fromUrl;
+      }
+    } catch (_err) {
+      // Fall through to fragment matching
+    }
+  }
+  const fragMatch = text.match(/(?:^|[#?&])k=([^&\s]+)/);
+  if (fragMatch) {
+    let candidate = fragMatch[1];
+    try {
+      candidate = decodeURIComponent(candidate);
+    } catch (_err) {
+      // Keep raw token if not percent-encoded
+    }
+    candidate = candidate.trim();
+    if (isValidBundleKey(candidate)) return candidate;
+  }
+  return '';
+}
+
+export function extractPartnerLink(rawInput) {
+  const text = String(rawInput || '').trim();
+  if (!text) return null;
+  let rawParams = '';
+  const urlMatch = text.match(/https?:\/\/[^\s]+/i);
+  if (urlMatch) {
+    try {
+      const u = new URL(urlMatch[0]);
+      rawParams = (u.hash || '').replace(/^#/, '') || (u.search || '').replace(/^\?/, '');
+    } catch (_err) {
+      return null;
+    }
+  } else if (/(?:^|[#?&])api=/i.test(text)) {
+    rawParams = text.replace(/^[#?]/, '');
+  }
+  if (!rawParams) return null;
+  const params = new URLSearchParams(rawParams);
+  const cleanApi = safeHttpsUrl(params.get('api') || '');
+  if (!cleanApi) return null;
+  return { apiUrl: cleanApi, accessKey: String(params.get('k') || '') };
+}
+
 export function loadStoredBundleKey() {
+  const standalone = isStandalonePwa();
   try {
     const k = (localStorage.getItem(BUNDLE_KEY_STORAGE) || '').trim();
-    S.bundleKey.set(k && isValidBundleKey(k) ? k : '');
+    if (k && isValidBundleKey(k)) {
+      S.bundleKey.set(k);
+      if (standalone) clearCookie(BUNDLE_KEY_STORAGE);
+      else writeCookie(BUNDLE_KEY_STORAGE, k);
+      return;
+    }
   } catch (_err) {
-    S.bundleKey.set('');
+    // Ignore storage read failure and fall back to handoff cookie
   }
+  const ck = readCookie(BUNDLE_KEY_STORAGE).trim();
+  if (ck && isValidBundleKey(ck)) {
+    S.bundleKey.set(ck);
+    try {
+      localStorage.setItem(BUNDLE_KEY_STORAGE, ck);
+    } catch (_err) {
+      // Storage unavailable (private mode); key still applies for this session
+    }
+    if (standalone) clearCookie(BUNDLE_KEY_STORAGE);
+    return;
+  }
+  S.bundleKey.set('');
 }
 
 export function saveStoredBundleKey(key) {
   const cleaned = String(key || '').trim();
   S.bundleKey.set(cleaned);
   if (cleaned) {
-    localStorage.setItem(BUNDLE_KEY_STORAGE, cleaned);
+    try {
+      localStorage.setItem(BUNDLE_KEY_STORAGE, cleaned);
+    } catch (_err) {
+      // Ignore storage quota/private mode errors
+    }
+    if (isStandalonePwa()) clearCookie(BUNDLE_KEY_STORAGE);
+    else writeCookie(BUNDLE_KEY_STORAGE, cleaned);
   } else {
-    localStorage.removeItem(BUNDLE_KEY_STORAGE);
+    try {
+      localStorage.removeItem(BUNDLE_KEY_STORAGE);
+    } catch (_err) {
+      // Ignore storage errors
+    }
+    clearCookie(BUNDLE_KEY_STORAGE);
   }
 }
 
@@ -546,7 +714,7 @@ export async function fetchEncryptedBundle(quiet) {
   }
   setSyncIndicator('busy', 'Unlocking...');
   try {
-    const enc = await fetchJsonWithTimeout('./data.enc.json', { cache: 'no-cache' }, BUNDLE_TIMEOUT_MS);
+    const enc = await fetchJsonWithTimeout('./data.enc.json', { cache: 'no-cache', credentials: 'omit' }, BUNDLE_TIMEOUT_MS);
     if (!enc || enc.alg !== 'AES-GCM' || !enc.iv || !enc.ct) {
       throw new Error('Encrypted bundle not published yet');
     }
