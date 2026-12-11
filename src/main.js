@@ -10,7 +10,8 @@ import {
 } from './store.js';
 import { safeHttpsUrl, parseOptionalCoord } from './format.js';
 import {
-  loadStoredConfig, saveStoredConfig, isValidBundleKey,
+  isStandalonePwa, loadStoredConfig, saveStoredConfig,
+  extractBundleKey, extractPartnerLink,
   loadStoredBundleKey, saveStoredBundleKey, loadBundleLocal, loadLiveCache,
   decodePreviewParam, applyPreviewPayload, loadPreviewJsonText,
   checkHashAutoConnect, buildPartnerShareUrl, buildMagicLinkUrl,
@@ -361,9 +362,22 @@ function wireEvents() {
   });
 
   $('unlock-bundle-btn').addEventListener('click', async () => {
-    const key = $('conn-bundle-key').value.trim();
-    if (!isValidBundleKey(key)) {
-      showToast('Enter a valid passkey or use your magic link', 'err');
+    const raw = $('conn-bundle-key').value.trim();
+    const partner = extractPartnerLink(raw);
+    if (partner) {
+      batch(() => {
+        S.previewMode.set(false);
+        saveStoredConfig(partner.apiUrl, partner.accessKey);
+        saveStoredBundleKey('');
+        resetSelection();
+        actions.closeModal();
+      });
+      await fetchLivePayload(false);
+      return;
+    }
+    const key = extractBundleKey(raw);
+    if (!key) {
+      showToast('Paste a valid magic link or passkey', 'err');
       return;
     }
     batch(() => {
@@ -377,9 +391,9 @@ function wireEvents() {
   });
 
   $('copy-magic-link-btn').addEventListener('click', async () => {
-    const key = $('conn-bundle-key').value.trim();
-    if (!isValidBundleKey(key)) {
-      showToast('Enter a valid passkey first', 'err');
+    const key = extractBundleKey($('conn-bundle-key').value);
+    if (!key) {
+      showToast('Enter a valid magic link or passkey first', 'err');
       return;
     }
     const ok = await copyTextSafe(buildMagicLinkUrl(key));
@@ -549,6 +563,12 @@ function wireEvents() {
     const hashMode = checkHashAutoConnect();
     if (hashMode && typeof hashMode === 'object' && hashMode.kind === 'preview') {
       await loadPreviewFromHashSpec(hashMode.spec);
+    } else if (hashMode === 'bundle') {
+      resetSelection();
+      await fetchEncryptedBundle(false);
+    } else if (hashMode === 'sheet') {
+      resetSelection();
+      await fetchLivePayload(false);
     }
   });
 }
@@ -608,6 +628,9 @@ async function init() {
   wireEvents();
   wirePhotoLightbox();
   registerServiceWorker();
+  if (isStandalonePwa() && navigator.storage && typeof navigator.storage.persist === 'function') {
+    navigator.storage.persist().catch(() => {});
+  }
   syncTopbarHeightVar();
 
   let previewLoaded = false;

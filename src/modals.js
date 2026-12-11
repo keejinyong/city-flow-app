@@ -5,7 +5,7 @@ import {
   hasCoords, stopKey, parseDayDate, parseStartMinutes, splitDayLabel, showToast,
 } from './store.js';
 import { safeHttpsUrl, cleanQuickTip, cityLabel, dayParts, timeParts } from './format.js';
-import { isValidBundleKey, postMutation, persistPatch, logAltOp } from './sync.js';
+import { extractBundleKey, postMutation, persistPatch, logAltOp } from './sync.js';
 import { slotContext } from './timeline.js';
 
 const place = signal({ phase: 'idle', results: [], picked: -1, details: null, plan: null, choice: 0, note: '', adding: false }, { equals: false });
@@ -336,8 +336,8 @@ export const connForm = { bundleKey: signal(''), apiUrl: signal(''), accessKey: 
 
 export function viewConnectModal() {
   effect(() => {
-    const raw = connForm.bundleKey().trim();
-    const valid = isValidBundleKey(raw);
+    const key = extractBundleKey(connForm.bundleKey());
+    const valid = Boolean(key);
     setHidden($('copy-magic-link-btn'), !valid);
     setHidden($('reset-bundle-local-btn'), !S.bundleKey());
     const preview = $('magic-preview');

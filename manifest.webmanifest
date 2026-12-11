@@ -2,6 +2,7 @@
   "name": "City Flow",
   "short_name": "City Flow",
   "description": "Responsive Wanderlog-style day-by-day travel itinerary viewer with interactive route map and two-way Google Sheets sync.",
+  "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
