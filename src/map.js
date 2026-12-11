@@ -1,7 +1,7 @@
 /* Leaflet route map, numbered pins, mobile card carousel, and desktop dock. */
 import { $, h, icon, fill, setText, setHidden, externalLink, reconcile } from './dom.js';
 import {
-  S, ui, hooks, effect, untrack,
+  S, ui, hooks, effect, untrack, batch,
   city, activeDayIdx, day, dayStops, activeFilter, shownStops, isDark, hasCoords, stopKey,
 } from './store.js';
 import {

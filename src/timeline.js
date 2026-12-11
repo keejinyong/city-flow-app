@@ -25,7 +25,7 @@ export function viewTheme() {
     const dark = isDark();
     const root = document.documentElement;
     setAttr(root, 'data-theme', dark ? 'dark' : 'light');
-    setAttr($('theme-color-meta'), 'content', dark ? '#0B0C10' : '#F4F3EF');
+    setAttr($('theme-color-meta'), 'content', dark ? '#0B1411' : '#F1EEE6');
     try {
       if (choice === 'auto') localStorage.removeItem(THEME_KEY);
       else localStorage.setItem(THEME_KEY, choice);
@@ -488,6 +488,7 @@ function createStopRow(item, key, index) {
     e.stopPropagation();
     hooks.actions.focusStop(rec.props.stop);
   } });
+  const timeCol = h('div', { class: 'tl-time' });
   const eyebrow = h('div', { class: 'stop-eyebrow' });
   const name = h('h3', { class: 'stop-name' });
   const tip = h('p', { class: 'stop-tip' });
@@ -520,8 +521,8 @@ function createStopRow(item, key, index) {
   const body = h('div', { class: 'stop-body' });
   const bodyWrap = h('div', { class: 'stop-body-wrap' }, body);
   const card = h('article', { class: 'stop-card' }, head, bodyWrap);
-  const node = h('li', { class: 'tl-item', dataset: { key } }, h('div', { class: 'tl-rail' }, nodeBtn), card);
-  Object.assign(rec, { node, nodeBtn, eyebrow, name, tip, meta, thumb, head, body, card, handle });
+  const node = h('li', { class: 'tl-item', dataset: { key } }, timeCol, h('div', { class: 'tl-rail' }, nodeBtn), card);
+  Object.assign(rec, { node, nodeBtn, timeCol, eyebrow, name, tip, meta, thumb, head, body, card, handle });
   markEntering(node, index);
   return rec;
 }
@@ -535,7 +536,11 @@ function updateStopRow(rec, p) {
     rec.headSig = sig;
     rec.bodySig = '';
     const t = timeParts(stop.time);
-    const eyebrowParts = [h('span', { class: 'stop-time' }, t.start, t.end ? h('span', { class: 'stop-time-end' }, `–${t.end}`) : null)];
+    // Times sit in their own column so the stop name gets the full first line.
+    fill(rec.timeCol,
+      h('span', { class: 'stop-time' }, t.start),
+      t.end ? h('span', { class: 'stop-time-end' }, t.end) : null);
+    const eyebrowParts = [];
     if (t.extra) eyebrowParts.push(h('span', { class: 'stop-time-note' }, t.extra));
     if (tc === 'must') eyebrowParts.push(h('span', { class: 'tier-badge must' }, icon('star'), 'Must'));
     if (tc === 'cutoff') eyebrowParts.push(h('span', { class: 'tier-badge cutoff' }, icon('alert'), 'Cutoff'));
@@ -553,10 +558,10 @@ function updateStopRow(rec, p) {
       metaParts.push(h('span', { class: 'meta-rating' }, icon('star'), val ? val.toFixed(1) : details.google.ratingText,
         details.google.countText ? h('span', { class: 'meta-muted' }, `(${details.google.countText})`) : null));
     }
-    if (details.subStops.length) metaParts.push(h('span', { class: 'meta-muted' }, plural(details.subStops.length, 'stop')));
+    if (details.subStops.length) metaParts.push(h('span', { class: 'meta-muted' }, `${details.subStops.length} places`));
     if (details.alternatives.length) {
       const label = plural(details.alternatives.length, 'alternative');
-      const pill = h('button', { class: 'meta-alts', type: 'button', 'aria-label': `Show ${label}` }, icon('swap'), label);
+      const pill = h('button', { class: 'meta-alts', type: 'button', 'aria-label': `Show ${label}`, title: label }, icon('swap'), String(details.alternatives.length));
       pill.addEventListener('click', (e) => {
         e.stopPropagation();
         showAlternatives(rec);
@@ -580,6 +585,7 @@ function updateStopRow(rec, p) {
   }
   const liveBadge = rec.eyebrow.querySelector('.live-badge');
   setText(liveBadge, liveState === 'now' ? 'Now' : liveState === 'next' ? 'Up next' : '');
+  rec.eyebrow.classList.toggle('is-empty', !rec.eyebrow.textContent.trim());
   rec.node.classList.toggle('is-past', liveState === 'past');
   rec.node.classList.toggle('is-now', liveState === 'now');
   rec.node.classList.toggle('is-next', liveState === 'next');
@@ -599,14 +605,17 @@ function updateStopRow(rec, p) {
 }
 
 function createHopRow(item, key, index) {
-  const line = h('div', { class: 'hop-line' });
+  const line = h('button', { class: 'hop-line', type: 'button', 'aria-expanded': 'false' });
   const desc = h('p', { class: 'hop-desc' });
-  const node = h('li', { class: 'tl-hop' }, h('span', { class: 'hop-icon' }), h('div', { class: 'hop-body' }, line, desc));
-  desc.addEventListener('click', () => {
-    if (desc.classList.contains('can-expand')) node.classList.toggle('is-open');
+  const more = h('div', { class: 'hop-more' }, desc);
+  const node = h('li', { class: 'tl-hop' }, h('span', { class: 'tl-time' }), h('span', { class: 'hop-icon' }), h('div', { class: 'hop-body' }, line, more));
+  line.addEventListener('click', () => {
+    if (!node.classList.contains('has-more')) return;
+    const open = node.classList.toggle('is-open');
+    line.setAttribute('aria-expanded', String(open));
   });
   markEntering(node, index);
-  return { node, line, desc, sig: '' };
+  return { node, line, desc, more, sig: '' };
 }
 
 function updateHopRow(rec, item) {
@@ -614,22 +623,24 @@ function updateHopRow(rec, item) {
   if (rec.sig === sig) return;
   rec.sig = sig;
   const hp = hopParts(item.text);
-  rec.node.className = `tl-hop mode-${hp.mode}`;
-  fill(rec.node.firstChild, icon(hp.mode));
-  const dist = formatDistance(distanceMeters(item.from, item.to));
+  const open = rec.node.classList.contains('is-open');
   const dir = buildGoogleDirectionsUrl(item.from, item.to, item.cityName, item.text);
+  rec.node.className = `tl-hop mode-${hp.mode}` + (open ? ' is-open' : '') + (hp.desc || dir ? ' has-more' : '');
+  fill(rec.node.children[1], icon(hp.mode));
+  const dist = formatDistance(distanceMeters(item.from, item.to));
   fill(rec.line,
     h('span', { class: 'hop-pill' }, hp.duration ? h('strong', {}, hp.duration) : null, h('span', {}, hp.duration ? MODE_WORD[hp.mode] : MODE_TITLE[hp.mode])),
     dist ? h('span', { class: 'hop-dist' }, dist) : null,
-    dir ? externalLink('hop-dir', dir, [icon('directions'), h('span', {}, 'Directions')]) : null);
-  const link = rec.line.querySelector('.hop-dir');
-  if (link && item.to) link.setAttribute('aria-label', `Directions to ${item.to.name}`);
+    hp.desc || dir ? icon('chevron-down', 'hop-chevron') : null);
+  rec.line.setAttribute('aria-label', `${rec.line.textContent.trim()}${item.to ? ` to ${item.to.name}` : ''}. Show route`);
   setText(rec.desc, hp.desc);
   setHidden(rec.desc, !hp.desc);
-  rec.desc.classList.remove('can-expand');
-  requestAnimationFrame(() => {
-    rec.desc.classList.toggle('can-expand', rec.desc.scrollHeight > rec.desc.clientHeight + 2);
-  });
+  const oldLink = rec.more.querySelector('.hop-dir');
+  if (oldLink) oldLink.remove();
+  if (dir) {
+    const link = externalLink('hop-dir', dir, [icon('directions'), h('span', {}, item.to ? `Directions to ${item.to.name.split(':')[0]}` : 'Directions')]);
+    rec.more.appendChild(link);
+  }
 }
 
 /* ---------- Drag to reorder ----------
@@ -758,7 +769,6 @@ function onDragEnd() {
   else setTimeout(settle, 200);
 }
 
-const PERIOD_ICONS = { Morning: 'sunrise', Midday: 'sun', Afternoon: 'sunset', Evening: 'moon' };
 
 export function viewTimeline() {
   const list = $('stops-list');
@@ -835,14 +845,14 @@ export function viewTimeline() {
         if (r.type === 'stop') return createStopRow(r, r.key, index);
         if (r.type === 'hop') return createHopRow(r, r.key, index);
         if (r.type === 'now') return { node: h('li', { class: 'tl-now' }, h('span', { class: 'tl-now-pill' }), h('span', { class: 'tl-now-line' })) };
-        const node = h('li', { class: 'tl-period', 'aria-hidden': 'true' }, icon(PERIOD_ICONS[r.period] || 'clock'), h('span', {}, r.period), h('span', { class: 'tl-period-rule' }));
+        const node = h('li', { class: 'tl-period', 'aria-hidden': 'true' }, h('span', { class: 'tl-period-label' }, r.period), h('span', { class: 'tl-period-rule' }));
         markEntering(node, index);
         return { node };
       },
       (rec, r) => {
         if (r.type === 'stop') updateStopRow(rec, r);
         else if (r.type === 'hop') updateHopRow(rec, r);
-        else if (r.type === 'now') setText(rec.node.firstChild, `Now ${formatClock(r.mins)}`);
+        else if (r.type === 'now') setText(rec.node.firstChild, formatClock(r.mins));
       }
     );
   });

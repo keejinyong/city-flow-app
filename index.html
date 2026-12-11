@@ -10,20 +10,21 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="City Flow">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" id="theme-color-meta" content="#F4F3EF">
+  <meta name="theme-color" id="theme-color-meta" content="#F1EEE6">
   <script>
     // Apply saved appearance before first paint to avoid a light flash in dark mode
     try {
       var cfTheme = localStorage.getItem('cityflow_theme');
       var cfDark = cfTheme === 'dark' || (cfTheme !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
       document.documentElement.setAttribute('data-theme', cfDark ? 'dark' : 'light');
-      if (cfDark) document.getElementById('theme-color-meta').setAttribute('content', '#0B0C10');
+      if (cfDark) document.getElementById('theme-color-meta').setAttribute('content', '#0B1411');
     } catch (e) {}
   </script>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="apple-touch-icon" href="./icon-192.png">
   <link rel="icon" type="image/svg+xml" href="./icon.svg">
   <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+  <link rel="preload" href="./vendor/fonts/bricolage-grotesque.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="./styles.css">
 </head>
