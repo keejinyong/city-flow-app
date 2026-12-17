@@ -2,7 +2,7 @@
 import { $, h, icon, fill, setText, setHidden, externalLink, reconcile } from './dom.js';
 import {
   S, ui, hooks, effect, untrack, batch,
-  city, activeDayIdx, day, dayStops, activeFilter, shownStops, isDark, hasCoords, stopKey,
+  city, activeDayIdx, day, dayStops, activeFilter, shownStops, hasCoords, stopKey,
 } from './store.js';
 import {
   buildGoogleDirectionsUrl, placeUrl, cleanQuickTip, detailsFor,
@@ -13,7 +13,6 @@ import { stopSignature } from './timeline.js';
 export const mapState = {
   map: null,
   tileLayer: null,
-  tileDark: null,
   tileErrors: 0,
   fallback: false,
   markers: null,
@@ -24,39 +23,36 @@ export const mapState = {
   fittedId: '',
 };
 
-function createTileLayer(dark, useFallback) {
+function createTileLayer(useFallback) {
   if (useFallback) {
-    return window.L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+    return window.L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
-      attribution: '&copy; Esri',
+      attribution: '&copy; OpenStreetMap contributors',
       className: 'tiles-fallback',
     });
   }
-  const style = dark ? 'dark_all' : 'rastertiles/voyager';
-  return window.L.tileLayer(`https://{s}.basemaps.cartocdn.com/${style}/{z}/{x}/{y}{r}.png`, {
-    maxZoom: 20,
-    subdomains: 'abcd',
-    attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
-    className: dark ? 'tiles-dark' : 'tiles-light',
+  return window.L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+    maxZoom: 19,
+    attribution: '&copy; Esri',
+    className: 'tiles-map',
   });
 }
 
-function mountTiles(dark) {
+function mountTiles() {
   const m = mapState.map;
   if (!m) return;
   if (mapState.tileLayer) m.removeLayer(mapState.tileLayer);
   mapState.tileErrors = 0;
-  const layer = createTileLayer(dark, mapState.fallback);
+  const layer = createTileLayer(mapState.fallback);
   layer.on('tileerror', () => {
     mapState.tileErrors += 1;
     if (!mapState.fallback && mapState.tileErrors >= 3) {
       mapState.fallback = true;
-      mountTiles(dark);
+      mountTiles();
     }
   });
   layer.addTo(m);
   mapState.tileLayer = layer;
-  mapState.tileDark = dark;
 }
 
 export function fitMapToBounds() {
@@ -92,24 +88,24 @@ export function viewMap() {
     requestAnimationFrame(() => {
       if (!mapState.map) {
         if (!mapEl.offsetWidth || !mapEl.offsetHeight) return;
-        const m = window.L.map(mapEl, { zoomControl: false, attributionControl: false }).setView([40.758, -73.9855], 12);
+        const c = city.peek();
+        const pts = c ? (c.days || []).flatMap((dd) => dd.stops || []).filter(hasCoords) : [];
+        const initCenter = pts.length
+          ? [pts.reduce((a, s) => a + s.lat, 0) / pts.length, pts.reduce((a, s) => a + s.lng, 0) / pts.length]
+          : [35.6812, 139.7671];
+        const m = window.L.map(mapEl, { zoomControl: false, attributionControl: false }).setView(initCenter, 12);
         window.L.control.attribution({ position: 'bottomright', prefix: false }).addTo(m);
         if (S.wide.peek()) window.L.control.zoom({ position: 'bottomright' }).addTo(m);
         mapState.map = m;
         mapState.routes = window.L.layerGroup().addTo(m);
         mapState.markers = window.L.layerGroup().addTo(m);
-        mountTiles(isDark.peek());
+        mountTiles();
         S.mapReady.set(true);
       } else {
         mapState.map.invalidateSize();
         if (mapState.fittedId !== mapState.viewId) fitMapToBounds();
       }
     });
-  });
-
-  effect(() => {
-    const dark = isDark();
-    if (S.mapReady() && mapState.tileDark !== dark) mountTiles(dark);
   });
 
   // Pins and route lines: rebuilt when the stops on screen change, not on selection.
@@ -271,10 +267,11 @@ export function viewMapCards() {
     const sel = S.selectedKey();
     S.markersVersion();
     let target = null;
-    Array.from(carousel.children).forEach((node) => {
-      const on = node.dataset.key === sel;
+    const kids = Array.from(carousel.children);
+    kids.forEach((node, idx) => {
+      const on = sel ? node.dataset.key === sel : idx === 0;
       node.classList.toggle('is-active', on);
-      if (on) target = node;
+      if (on && sel) target = node;
     });
     if (target && ui.selectSource !== 'carousel' && carousel.offsetParent) {
       programmatic = true;

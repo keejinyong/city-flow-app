@@ -537,10 +537,10 @@ export function plural(n, word) {
 }
 
 export function humanizeMins(mins) {
-  if (mins < 60) return `${mins} min`;
+  if (mins < 60) return `${mins}m`;
   const hr = Math.floor(mins / 60);
   const rem = mins % 60;
-  return rem ? `${hr} h ${rem} min` : `${hr} h`;
+  return rem ? `${hr}h ${rem}m` : `${hr}h`;
 }
 
 // Each day gets its own colour mood, drawn from the brand palette.

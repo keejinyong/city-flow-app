@@ -101,10 +101,12 @@
             <svg class="i city-chevron" id="city-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
           </span>
         </button>
-        <div class="city-menu" id="city-menu" role="listbox" aria-label="Cities" data-open="false"></div>
       </div>
 
       <div class="top-actions">
+        <button type="button" class="icon-btn" id="search-header-btn" aria-label="Search stops across trip" title="Search stops (/)">
+          <svg class="i" aria-hidden="true"><use href="#i-search"/></svg>
+        </button>
         <button type="button" class="icon-btn sync-btn" id="sync-btn" title="Refresh itinerary" aria-label="Refresh itinerary">
           <svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg>
           <span class="sync-dot" id="sync-dot"></span>
@@ -123,9 +125,16 @@
     </div>
 
     <div class="day-strip-wrap">
+      <button type="button" class="today-jump-btn" id="today-jump-btn" hidden aria-label="Jump to today">
+        <span class="today-jump-dot" aria-hidden="true"></span>
+        <span>Today</span>
+      </button>
       <div class="day-strip" id="day-pills" role="tablist" aria-label="Days"></div>
     </div>
   </header>
+
+  <div class="city-menu-backdrop" id="city-menu-backdrop" data-open="false" aria-hidden="true"></div>
+  <div class="city-menu" id="city-menu" role="listbox" aria-label="Cities" data-open="false"></div>
 
   <div class="workspace" id="workspace">
     <div class="left-col">
@@ -142,6 +151,7 @@
               </a>
             </div>
             <div class="hero-stats" id="day-stats"></div>
+            <div class="hero-peers" id="hero-peers" hidden></div>
           </div>
         </section>
 
@@ -167,12 +177,21 @@
 
         <ol class="timeline" id="stops-list" aria-label="Stops"></ol>
         <div class="empty-state" id="empty-state" hidden></div>
+        <nav class="day-next-nav" id="day-next-nav" aria-label="Day navigation" hidden></nav>
       </main>
 
       <section class="pane pane-info" id="info-pane" aria-label="Trip overview">
+        <article class="info-card trip-route-card" id="trip-route-card" hidden>
+          <div class="info-card-head">
+            <h3>Your trip route</h3>
+            <span class="count-badge" id="trip-route-summary"></span>
+          </div>
+          <div class="trip-route-list" id="trip-route-list"></div>
+        </article>
+
         <article class="info-card overview-card" id="city-info-card">
           <div class="overview-head">
-            <p class="eyebrow">Trip overview</p>
+            <p class="eyebrow">Current city</p>
             <a class="text-link" id="sheet-link" href="#" target="_blank" rel="noopener noreferrer" hidden>
               Open Sheet <svg class="i" aria-hidden="true"><use href="#i-external"/></svg>
             </a>
@@ -467,6 +486,34 @@
           <button type="button" class="btn btn-danger" id="disconnect-btn" hidden>Clear saved</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Search across all cities and stops -->
+  <div class="sheet-backdrop" id="search-modal-backdrop" data-open="false" role="dialog" aria-modal="true" aria-labelledby="search-modal-title">
+    <div class="sheet sheet-search">
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <div>
+          <h2 id="search-modal-title">Search trip</h2>
+          <p class="sheet-sub" id="search-modal-sub">Find stops, tips, backups, or notes across every city.</p>
+        </div>
+        <button type="button" class="icon-btn round" id="close-search-modal" aria-label="Close">
+          <svg class="i" aria-hidden="true"><use href="#i-x"/></svg>
+        </button>
+      </div>
+      <div class="sheet-body">
+        <div class="search-field" id="trip-search-box">
+          <svg class="i" aria-hidden="true"><use href="#i-search"/></svg>
+          <input type="search" id="trip-search-input" autocomplete="off" enterkeyhint="search" placeholder="Coffee, laundry, sunset, museum..." aria-label="Search stops across trip">
+          <button type="button" class="icon-btn round search-clear-btn" id="trip-search-clear" aria-label="Clear search" hidden>
+            <svg class="i" aria-hidden="true"><use href="#i-x"/></svg>
+          </button>
+        </div>
+        <div class="search-quick-chips" id="search-quick-chips" aria-label="Quick searches"></div>
+        <p class="place-source-note" id="search-status"></p>
+        <ul class="search-results" id="search-results"></ul>
+      </div>
     </div>
   </div>
 

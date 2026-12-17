@@ -4,7 +4,8 @@ import { makeDemoPayload, saveDemoPayload, loadDemoPayload } from './demo.js';
 import {
   CACHE_KEY, BUNDLE_LOCAL_STORAGE, BUNDLE_DONE_STORAGE, ALT_OPS_STORAGE,
   COMPACT_HEADER_AFTER_PX, S, ui, hooks, batch, minuteNow,
-  cities, activeDayIdx, city, day, mode, live, keyFor, stopKey, hasCoords,
+  cities, activeCityIdx, activeDayIdx, city, day, mode, live, cityGroups, tripDateContext,
+  keyFor, stopKey, hasCoords,
   sortStopsChronologically, pickDefaultDayIndex, setPayloadWithSchedule,
   showToast, setSyncIndicator, rekeyStop, resetSelection, syncTopbarHeightVar,
 } from './store.js';
@@ -26,21 +27,28 @@ import { mapState, fitMapToBounds, viewMap, viewMapCards, viewDock } from './map
 import {
   connForm, openAltSearch, openPlaceModal, viewPlaceModal, wirePlaceModal,
   openStopModal, closeStopModal, viewConnectModal, openConnectModal, copyTextSafe,
+  openSearchModal, viewSearchModal, wireSearchModal,
 } from './modals.js';
 
 const actions = {
-  selectCity(idx) {
+  selectCity(idx, explicitDayIdx) {
     const list = cities.peek();
+    const target = list[idx];
+    if (!target) return;
+    const hasExplicitDay = typeof explicitDayIdx === 'number' && explicitDayIdx >= 0 && explicitDayIdx < (target.days || []).length;
     batch(() => {
+      ui.cityPickedByUser = true;
+      ui.selectedCityName = target.name;
       S.cityIdx.set(idx);
-      ui.dayPickedByUser = false;
-      S.dayIdx.set(pickDefaultDayIndex(list[idx]));
+      ui.dayPickedByUser = hasExplicitDay;
+      S.dayIdx.set(hasExplicitDay ? explicitDayIdx : pickDefaultDayIndex(target, S.now.peek(), tripDateContext.peek()));
       S.filter.set('All');
       S.selectedKey.set(null);
       S.expanded.set(new Set());
       S.cityMenuOpen.set(false);
     });
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    document.body.classList.remove('header-compact');
+    window.scrollTo({ top: 0, behavior: S.reducedMotion.peek() ? 'auto' : 'smooth' });
   },
   selectDay(idx) {
     if (idx === activeDayIdx.peek()) return;
@@ -50,11 +58,102 @@ const actions = {
       S.filter.set('All');
       S.selectedKey.set(null);
     });
+    document.body.classList.remove('header-compact');
     if (S.tab.peek() === 'plan' || S.wide.peek()) {
       const hero = $('day-hero');
       const top = hero ? hero.getBoundingClientRect().top + window.scrollY - (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--topbar-h')) || 0) - 12 : 0;
-      if (window.scrollY > top) window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+      if (window.scrollY > top) window.scrollTo({ top: Math.max(0, top), behavior: S.reducedMotion.peek() ? 'auto' : 'smooth' });
     }
+  },
+  jumpToToday() {
+    const groups = cityGroups.peek();
+    const def = groups && groups.defaultTarget;
+    const list = cities.peek();
+    if (!def || !list[def.cityIdx]) return;
+    batch(() => {
+      ui.cityPickedByUser = false;
+      ui.selectedCityName = list[def.cityIdx].name;
+      ui.dayPickedByUser = false;
+      S.cityIdx.set(def.cityIdx);
+      S.dayIdx.set(def.dayIdx);
+      S.filter.set('All');
+      S.selectedKey.set(null);
+      S.cityMenuOpen.set(false);
+      S.tab.set('plan');
+    });
+    document.body.classList.remove('header-compact');
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    requestAnimationFrame(() => {
+      const l = live.peek();
+      const target = l && (l.current || l.next);
+      if (target) {
+        const node = document.querySelector(`.tl-item[data-key="${CSS.escape(target.key)}"]`);
+        if (node) {
+          const rect = node.getBoundingClientRect();
+          if (rect.top > window.innerHeight * 0.65) {
+            node.scrollIntoView({ behavior: S.reducedMotion.peek() ? 'auto' : 'smooth', block: 'center' });
+          }
+        }
+      }
+    });
+  },
+  jumpToStop(targetCityIdx, targetDayIdx, key) {
+    const list = cities.peek();
+    const targetCity = list[targetCityIdx];
+    if (!targetCity) return;
+    batch(() => {
+      ui.cityPickedByUser = true;
+      ui.selectedCityName = targetCity.name;
+      ui.dayPickedByUser = true;
+      S.cityIdx.set(targetCityIdx);
+      S.dayIdx.set(Math.max(0, Math.min(targetDayIdx, (targetCity.days || []).length - 1)));
+      S.filter.set('All');
+      S.cityMenuOpen.set(false);
+      S.modal.set(null);
+      S.tab.set('plan');
+      if (key) {
+        const next = new Set(S.expanded.peek());
+        next.add(key);
+        S.expanded.set(next);
+        ui.selectSource = 'search';
+        S.selectedKey.set(key);
+      }
+    });
+    document.body.classList.remove('header-compact');
+    if (key) {
+      requestAnimationFrame(() => {
+        const node = document.querySelector(`.tl-item[data-key="${CSS.escape(key)}"]`);
+        if (node) node.scrollIntoView({ behavior: S.reducedMotion.peek() ? 'auto' : 'smooth', block: 'center' });
+      });
+    } else {
+      window.scrollTo({ top: 0, behavior: S.reducedMotion.peek() ? 'auto' : 'smooth' });
+    }
+  },
+  toggleDone(stop) {
+    const c = city.peek();
+    if (!c || !stop) return;
+    const nextDone = !stop.done;
+    const label = stop.name.split(':')[0];
+    postMutation({
+      action: 'toggle',
+      city: c.name,
+      row: stop.row,
+      expectedName: stop.name,
+      done: nextDone,
+    })
+      .then(() => {
+        showToast(nextDone ? `Checked off ${label}` : `Unchecked ${label}`, 'ok', {
+          label: 'Undo',
+          run: () => postMutation({
+            action: 'toggle',
+            city: c.name,
+            row: stop.row,
+            expectedName: stop.name,
+            done: !nextDone,
+          }).catch(() => {}),
+        });
+      })
+      .catch(() => {});
   },
   setFilter(f) {
     S.filter.set(f);
@@ -225,6 +324,7 @@ hooks.openStopModal = openStopModal;
 hooks.closeStopModal = closeStopModal;
 hooks.openPlaceModal = openPlaceModal;
 hooks.openAltSearch = openAltSearch;
+hooks.openSearchModal = openSearchModal;
 
 function wireEvents() {
   document.querySelectorAll('.nav-tab').forEach((btn) => {
@@ -233,6 +333,35 @@ function wireEvents() {
 
   $('city-switch').addEventListener('click', () => {
     if (cities.peek().length > 1) S.cityMenuOpen.update((v) => !v);
+  });
+
+  const cityBackdrop = $('city-menu-backdrop');
+  if (cityBackdrop) {
+    cityBackdrop.addEventListener('click', () => S.cityMenuOpen.set(false));
+  }
+
+  const todayBtn = $('today-jump-btn');
+  if (todayBtn) {
+    todayBtn.addEventListener('click', () => actions.jumpToToday());
+  }
+
+  const searchBtn = $('search-header-btn');
+  if (searchBtn) {
+    searchBtn.addEventListener('click', () => openSearchModal());
+  }
+
+  // Desktop keyboard shortcut: "/" or Cmd/Ctrl+K opens global trip search.
+  document.addEventListener('keydown', (e) => {
+    if (S.modal.peek()) return;
+    const tag = (e.target && e.target.tagName) || '';
+    const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable);
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      openSearchModal();
+    } else if (!typing && e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      openSearchModal();
+    }
   });
 
   $('sync-btn').addEventListener('click', () => {
@@ -257,6 +386,7 @@ function wireEvents() {
   });
 
   wirePlaceModal();
+  wireSearchModal();
   $('add-stop-header-btn').addEventListener('click', () => openPlaceModal());
 
   $('sort-time-btn').addEventListener('click', async () => {
@@ -535,7 +665,7 @@ function wireEvents() {
   const onScroll = () => {
     const y = window.scrollY;
     document.body.classList.toggle('is-scrolled', y > 4);
-    if (y < COMPACT_HEADER_AFTER_PX) {
+    if (S.cityMenuOpen.peek() || y < COMPACT_HEADER_AFTER_PX) {
       setCompactHeader(false);
       lastScrollY = y;
       return;
@@ -623,6 +753,7 @@ async function init() {
   viewMapCards();
   viewDock();
   viewPlaceModal();
+  viewSearchModal();
   viewConnectModal();
 
   wireEvents();
