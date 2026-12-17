@@ -200,6 +200,122 @@ function makePreviewToken() {
   return 'gz:' + gz.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+function makeMultiCityPreviewToken() {
+  const fmt = (offset) => {
+    const d = new Date();
+    d.setDate(d.getDate() + offset);
+    const wds = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const mos = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return {
+      label: `${wds[d.getDay()]} ${d.getDate()} ${mos[d.getMonth()]}`,
+      year: d.getFullYear(),
+    };
+  };
+  const past = fmt(-5);
+  const todayD = fmt(0);
+  const nextD = fmt(3);
+  // Deliberately reverse-ordered (future -> today -> past) to verify sorting + auto-landing.
+  const payload = {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    cities: [
+      {
+        name: 'Future City',
+        dateRange: `${nextD.label} ${nextD.year}`,
+        alert: '',
+        skips: [],
+        days: [
+          {
+            label: `${nextD.label} · Roastery Loop`,
+            stops: [
+              {
+                row: 30,
+                time: '10:00-11:00',
+                name: 'Geisha Coffee Roasters',
+                tier: '#1 Must',
+                tag: 'Coffee',
+                quickTip: 'Unique pour-over tasting flight.',
+                fullNotes: '4.8★ (500)',
+                transitNext: '',
+                lat: -33.43,
+                lng: -70.61,
+                done: false,
+              },
+            ],
+          },
+        ],
+      },
+      {
+        name: 'Today City',
+        dateRange: `${todayD.label} ${todayD.year}`,
+        alert: '',
+        skips: [],
+        days: [
+          {
+            label: `${todayD.label} · Waterfront Walk`,
+            stops: [
+              {
+                row: 20,
+                time: '09:00-10:30',
+                name: 'Harbor Pier',
+                tier: '#1 Must',
+                tag: 'Walk',
+                quickTip: 'Morning light over the bay.',
+                fullNotes: '4.7★ (1,200)',
+                transitNext: 'Walk 8 min',
+                lat: -53.16,
+                lng: -70.90,
+                done: false,
+              },
+              {
+                row: 21,
+                time: '11:00-12:00',
+                name: 'Harbor Bistro',
+                tier: '#2 Top',
+                tag: 'Food',
+                quickTip: 'Fresh lunch specials.',
+                fullNotes: '4.6★ (410)',
+                transitNext: '',
+                lat: -53.162,
+                lng: -70.905,
+                done: false,
+              },
+            ],
+          },
+        ],
+      },
+      {
+        name: 'Past City',
+        dateRange: `${past.label} ${past.year}`,
+        alert: '',
+        skips: [],
+        days: [
+          {
+            label: `${past.label} · Arrival`,
+            stops: [
+              {
+                row: 10,
+                time: '14:00-15:00',
+                name: 'Old Town Square',
+                tier: '#1 Must',
+                tag: 'Walk',
+                quickTip: 'Historic square.',
+                fullNotes: '4.5★ (800)',
+                transitNext: '',
+                lat: 40.71,
+                lng: -74.0,
+                done: true,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const gz = zlib.gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'));
+  return 'gz:' + gz.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
 function makeEncryptedFixture() {
   const keyBuf = crypto.randomBytes(32);
   const keyB64Url = keyBuf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -462,9 +578,58 @@ async function run() {
       await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: standaloneScript.identifier });
     }
 
+    // 8. Multi-city unsorted preview: chronological auto-landing, grouped city picker,
+    //    Today jump, stop check-off + Undo, trip-wide search jump, and Trip route card.
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2,
+      mobile: true,
+    });
+    const multiToken = makeMultiCityPreviewToken();
+    await cdp.send('Page.navigate', { url: 'about:blank' });
+    await cdp.send('Page.navigate', { url: `${baseUrl}/#preview=${multiToken}` });
+    await waitFor(`document.getElementById('brand-title')?.textContent?.trim() === 'Today City'`);
+
+    // Open city picker and confirm Current & upcoming come before Past City.
+    await evalJs(`document.getElementById('city-switch').click()`);
+    await waitFor(`document.getElementById('city-menu')?.dataset.open === 'true'`);
+    const pickerOrder = await evalJs(`Array.from(document.querySelectorAll('#city-menu .city-option-name')).map((el) => el.textContent.trim())`);
+    assert.deepEqual(pickerOrder, ['Today City', 'Future City', 'Past City'], `Unexpected grouped city picker order: ${pickerOrder}`);
+
+    // Select Future City -> Today jump pill appears -> click it to return to Today City.
+    await evalJs(`Array.from(document.querySelectorAll('#city-menu .city-option')).find((b) => b.textContent.includes('Future City')).click()`);
+    await waitFor(`document.getElementById('brand-title')?.textContent?.trim() === 'Future City' && !document.getElementById('today-jump-btn').hidden`);
+    await evalJs(`document.getElementById('today-jump-btn').click()`);
+    await waitFor(`document.getElementById('brand-title')?.textContent?.trim() === 'Today City' && document.getElementById('today-jump-btn').hidden`);
+
+    // Check off first stop and Undo via toast.
+    await evalJs(`document.querySelector('.tl-item .stop-check').click()`);
+    await waitFor(`document.querySelector('.tl-item')?.classList.contains('is-done')`);
+    const doneUndo = await evalJs(`document.getElementById('toast-action')?.textContent?.trim()`);
+    assert.equal(doneUndo, 'Undo', 'Expected Undo action after stop check-off');
+    await evalJs(`document.getElementById('toast-action').click()`);
+    await waitFor(`!document.querySelector('.tl-item')?.classList.contains('is-done')`);
+
+    // Global search across cities -> jump straight to Future City's coffee roaster.
+    await evalJs(`document.getElementById('search-header-btn').click()`);
+    await waitFor(`document.getElementById('search-modal-backdrop')?.dataset.open === 'true'`);
+    await evalJs(`(() => {
+      const i = document.getElementById('trip-search-input');
+      i.value = 'geisha';
+      i.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await waitFor(`document.querySelectorAll('.search-result').length === 1`);
+    await evalJs(`document.querySelector('.search-result').click()`);
+    await waitFor(`document.getElementById('brand-title')?.textContent?.trim() === 'Future City' && document.getElementById('search-modal-backdrop')?.dataset.open === 'false'`);
+
+    // Trip tab shows full chronological route card with all 3 cities.
+    await evalJs(`document.querySelector('.nav-tab[data-target="info"]').click()`);
+    await waitFor(`!document.getElementById('trip-route-card').hidden && document.querySelectorAll('#trip-route-card .route-row').length === 3`);
+
     assert.deepEqual(errors, [], `Browser errors detected:\n${errors.join('\n')}`);
     console.log(
-      `PASS smoke: ${demoState.title} (${demoState.stops.length} stops, reorder+Undo ok, Leaflet pins ok, #preview=gz ok, PWA cookie handoff + paste unlock ok, CLS ${demoState.cls.toFixed(4)})`
+      `PASS smoke: ${demoState.title} (${demoState.stops.length} stops, reorder+Undo ok, Leaflet pins ok, #preview=gz ok, PWA cookie handoff + paste unlock ok, multi-city sort/today/check/search/route ok, CLS ${demoState.cls.toFixed(4)})`
     );
   } finally {
     cdp.close();

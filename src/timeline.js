@@ -7,6 +7,7 @@ import {
   THEME_KEY, S, ui, hooks, effect, batch, untrack, markEntering,
   cities, activeCityIdx, city, activeDayIdx, day, dayStops,
   chips, activeFilter, shownStops, mode, isDark, today, live,
+  cityGroups, sameDayPeers, nextStep,
   hasCoords, keyFor, stopKey, labelIsToday, stopWindow,
   isDaySortedByTime, parseDayDate, parseStartMinutes, splitDayLabel,
 } from './store.js';
@@ -18,6 +19,39 @@ import {
   formatClock, plural, humanizeMins, HERO_MOODS, firstPhotoOfDay,
 } from './format.js';
 import { buildWeatherCitiesUrl, buildMagicLinkUrl, buildPartnerShareUrl, isStandalonePwa } from './sync.js';
+
+function cityStatusBadge(item) {
+  if (!item) return null;
+  if (item.status === 'today') return { text: 'Today', tone: 'now' };
+  if (item.status === 'active') return { text: 'Now', tone: 'now' };
+  if (item.status === 'upcoming') {
+    if (item.daysUntilStart === 1) return { text: 'Tomorrow', tone: 'soon' };
+    if (typeof item.daysUntilStart === 'number' && item.daysUntilStart > 1) {
+      return { text: `In ${item.daysUntilStart}d`, tone: 'upcoming' };
+    }
+  }
+  if (item.status === 'past') return { text: 'Past', tone: 'past' };
+  return null;
+}
+
+function compactDateRange(raw) {
+  return String(raw || '')
+    .replace(/\s*\([^)]*\)\s*$/g, '')
+    .replace(/\b20\d{2}\b/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s*[-–]\s*/g, '–')
+    .trim();
+}
+
+function cityMetaLine(c) {
+  const days = c.days || [];
+  const allStops = days.flatMap((d) => d.stops || []);
+  const done = allStops.filter((s) => s.done).length;
+  const counts = done > 0
+    ? `${plural(days.length, 'day')} · ${done}/${allStops.length} done`
+    : `${plural(days.length, 'day')} · ${plural(allStops.length, 'stop')}`;
+  return [compactDateRange(c.dateRange), counts].filter(Boolean).join(' · ');
+}
 
 export function viewTheme() {
   effect(() => {
@@ -49,6 +83,7 @@ export function viewTopbar() {
   const badge = $('mode-badge');
   const switchBtn = $('city-switch');
   const menu = $('city-menu');
+  const backdrop = $('city-menu-backdrop');
 
   effect(() => {
     const list = cities();
@@ -56,7 +91,7 @@ export function viewTopbar() {
     const m = mode();
     setText(title, c ? cityLabel(c.name) : 'City Flow');
     document.title = c ? `${cityLabel(c.name)} · City Flow` : 'City Flow - Itinerary Planner';
-    setText(eyebrow, c && c.dateRange ? c.dateRange : list.length > 1 ? `${list.length} cities` : '');
+    setText(eyebrow, c && c.dateRange ? compactDateRange(c.dateRange) : list.length > 1 ? `${list.length} cities` : '');
     setText(badge, m === 'sheet' ? 'Live' : m === 'bundle' ? 'Private' : m === 'preview' ? 'Preview' : 'Demo');
     badge.className = 'mode-badge ' + m;
     switchBtn.classList.toggle('is-multi', list.length > 1);
@@ -66,26 +101,73 @@ export function viewTopbar() {
   effect(() => {
     const open = S.cityMenuOpen();
     menu.dataset.open = String(open);
+    if (backdrop) backdrop.dataset.open = String(open);
+    document.body.classList.toggle('has-city-menu', open);
     switchBtn.setAttribute('aria-expanded', String(open));
     if (!open) return undefined;
+
     const active = activeCityIdx();
-    reconcile(
-      menu,
-      cities().map((c, idx) => ({ c, idx })),
-      (x) => `${x.idx}:${x.c.name}`,
-      (x) => {
-        const btn = h('button', { class: 'city-option', type: 'button', role: 'option', onClick: () => hooks.actions.selectCity(x.idx) },
-          h('span', { class: 'city-option-name' }), h('span', { class: 'city-option-meta' }), icon('check', 'city-option-check'));
-        return { node: btn };
+    const activeDay = activeDayIdx();
+    const groups = cityGroups();
+    const def = groups.defaultTarget;
+    const awayFromDefault = Boolean(def && def.hasCurrentTarget && (active !== def.cityIdx || activeDay !== def.dayIdx));
+
+    const buildCityBtn = (item) => {
+      const status = cityStatusBadge(item);
+      const isSelected = item.idx === active;
+      const btn = h('button', {
+        class: `city-option${isSelected ? ' active' : ''}${item.status === 'past' ? ' is-past' : ''}${item.status === 'today' || item.status === 'active' ? ' is-now' : ''}`,
+        type: 'button',
+        role: 'option',
+        'aria-selected': String(isSelected),
+        onClick: () => hooks.actions.selectCity(item.idx),
       },
-      (rec, x) => {
-        const stops = (x.c.days || []).reduce((n, d) => n + (d.stops || []).length, 0);
-        setText(rec.node.children[0], cityLabel(x.c.name));
-        setText(rec.node.children[1], [x.c.dateRange, `${plural((x.c.days || []).length, 'day')} · ${plural(stops, 'stop')}`].filter(Boolean).join(' · '));
-        rec.node.classList.toggle('active', x.idx === active);
-        rec.node.setAttribute('aria-selected', String(x.idx === active));
-      }
-    );
+      h('span', { class: 'city-option-top' },
+        h('span', { class: 'city-option-name' }, cityLabel(item.city.name)),
+        status ? h('span', { class: `city-status tone-${status.tone}` }, status.text) : null),
+      h('span', { class: 'city-option-meta' }, cityMetaLine(item.city)),
+      icon('check', 'city-option-check'));
+      return btn;
+    };
+
+    const children = [
+      h('div', { class: 'city-menu-grabber', 'aria-hidden': 'true' }),
+      h('div', { class: 'city-menu-head' },
+        h('span', { class: 'city-menu-title' }, `Cities (${cities().length})`),
+        awayFromDefault
+          ? h('button', { class: 'city-menu-today', type: 'button', onClick: () => hooks.actions.jumpToToday() },
+            h('span', { class: 'today-jump-dot', 'aria-hidden': 'true' }),
+            def.isToday ? 'Jump to today' : 'Jump to next')
+          : null,
+        h('button', { class: 'icon-btn round city-menu-close', type: 'button', 'aria-label': 'Close city list', onClick: () => S.cityMenuOpen.set(false) }, icon('x'))),
+    ];
+
+    const scrollKids = [];
+    if (groups.currentAndUpcoming.length) {
+      if (groups.past.length) scrollKids.push(h('div', { class: 'city-group-label' }, 'Current & upcoming'));
+      groups.currentAndUpcoming.forEach((item) => scrollKids.push(buildCityBtn(item)));
+    }
+    if (groups.past.length) {
+      scrollKids.push(h('div', { class: 'city-group-label is-past' }, 'Earlier on this trip'));
+      groups.past.forEach((item) => scrollKids.push(buildCityBtn(item)));
+    }
+    children.push(h('div', { class: 'city-menu-scroll' }, ...scrollKids));
+    fill(menu, ...children);
+
+    if (S.wide.peek()) {
+      const r = switchBtn.getBoundingClientRect();
+      menu.style.top = `${Math.round(r.bottom + 8)}px`;
+      menu.style.left = `${Math.max(12, Math.round(r.left - 6))}px`;
+    } else {
+      menu.style.top = '';
+      menu.style.left = '';
+    }
+
+    requestAnimationFrame(() => {
+      const activeEl = menu.querySelector('.city-option.active');
+      if (activeEl) activeEl.scrollIntoView({ block: 'nearest' });
+    });
+
     const onDoc = (e) => {
       if (!menu.contains(e.target) && !switchBtn.contains(e.target)) S.cityMenuOpen.set(false);
     };
@@ -118,11 +200,33 @@ export function viewSync() {
 
 export function viewDayStrip() {
   const strip = $('day-pills');
+  const todayBtn = $('today-jump-btn');
+
+  effect(() => {
+    const groups = cityGroups();
+    const def = groups && groups.defaultTarget;
+    const cIdx = activeCityIdx();
+    const dIdx = activeDayIdx();
+    const show = Boolean(def && def.hasCurrentTarget && (cIdx !== def.cityIdx || dIdx !== def.dayIdx));
+    if (todayBtn) {
+      setHidden(todayBtn, !show);
+      if (show) {
+        const labelSpan = todayBtn.querySelector('span:last-child');
+        setText(labelSpan, def.isToday ? 'Today' : 'Up next');
+        const targetCity = cities()[def.cityIdx];
+        todayBtn.title = targetCity ? `Jump to ${cityLabel(targetCity.name)}` : 'Jump to today';
+      }
+    }
+  });
+
   effect(() => {
     const c = city();
     const days = (c && c.days) || [];
     const active = activeDayIdx();
     const t = today();
+    const partsList = days.map((d, idx) => dayParts(d.label, idx));
+    const distinctMonths = new Set(partsList.map((p) => p.month).filter(Boolean));
+    const multiMonth = distinctMonths.size > 1;
     reconcile(
       strip,
       days.map((d, idx) => ({ d, idx })),
@@ -133,11 +237,14 @@ export function viewDayStrip() {
         return { node };
       },
       (rec, x) => {
-        const p = dayParts(x.d.label, x.idx);
-        const isToday = labelIsToday(x.d.label, t);
+        const p = partsList[x.idx];
+        const prevMonth = x.idx > 0 ? partsList[x.idx - 1].month : '';
+        const showMonth = Boolean(p.month && (multiMonth ? (x.idx === 0 || p.month !== prevMonth) : x.idx === 0));
+        const isToday = labelIsToday(x.d.label, t, c);
         setText(rec.node.children[0], isToday ? 'Today' : p.weekday);
         setText(rec.node.children[1], p.dateNum);
-        setText(rec.node.children[2], p.month || ((x.d.stops || []).length ? plural(x.d.stops.length, 'stop') : ''));
+        setText(rec.node.children[2], p.month || '');
+        rec.node.classList.toggle('has-month', showMonth);
         rec.node.classList.toggle('active', x.idx === active);
         rec.node.classList.toggle('today', isToday);
         rec.node.setAttribute('aria-selected', String(x.idx === active));
@@ -164,6 +271,7 @@ export function viewHero() {
   const title = $('day-title');
   const stats = $('day-stats');
   const liveEl = $('hero-live');
+  const peersEl = $('hero-peers');
   let currentPhoto = '';
 
   effect(() => {
@@ -176,6 +284,7 @@ export function viewHero() {
       setText(eyebrow, c ? cityLabel(c.name) : 'City Flow');
       setText(title, c ? 'No days planned yet' : 'No itinerary loaded');
       fill(stats);
+      if (peersEl) setHidden(peersEl, true);
       return;
     }
     const p = dayParts(d.label, idx);
@@ -185,11 +294,34 @@ export function viewHero() {
 
     const mustCount = stops.filter((s) => s.tier === '#1 Must').length;
     const cutoffCount = stops.filter((s) => s.tier === 'Cutoff').length;
+    const doneCount = stops.filter((s) => s.done).length;
     const chipsOut = [h('span', { class: 'hero-chip' }, icon('clock'), dayTimeSpan(stops).replace(' - ', '–'))];
     chipsOut.push(h('span', { class: 'hero-chip' }, icon('pin'), plural(stops.length, 'stop')));
+    if (doneCount) chipsOut.push(h('span', { class: 'hero-chip done' }, icon('check'), `${doneCount}/${stops.length} done`));
     if (mustCount) chipsOut.push(h('span', { class: 'hero-chip must' }, icon('star'), `${mustCount} must`));
     if (cutoffCount) chipsOut.push(h('span', { class: 'hero-chip cutoff' }, icon('alert'), `${cutoffCount} cutoff${cutoffCount === 1 ? '' : 's'}`));
     fill(stats, ...chipsOut);
+
+    if (peersEl) {
+      const peers = sameDayPeers();
+      if (!peers.length) {
+        setHidden(peersEl, true);
+      } else {
+        fill(peersEl, ...peers.map((peer) => {
+          const prefix = peer.relation === 'earlier' ? 'Earlier same day' : peer.relation === 'later' ? 'Later same day' : 'Also on this date';
+          return h('button', {
+            class: 'hero-peer-btn',
+            type: 'button',
+            onClick: () => hooks.actions.selectCity(peer.cityIdx, peer.dayIdx),
+          },
+          h('span', { class: 'hero-peer-kicker' }, prefix),
+          h('strong', {}, cityLabel(peer.city.name)),
+          h('span', { class: 'hero-peer-count' }, plural(peer.stopCount, 'stop')),
+          icon('chevron-right', 'hero-peer-arrow'));
+        }));
+        setHidden(peersEl, false);
+      }
+    }
 
     const mood = HERO_MOODS[idx % HERO_MOODS.length];
     media.style.setProperty('--mood-a', mood[0]);
@@ -222,16 +354,20 @@ export function viewHero() {
     const target = L.current || L.next;
     let content;
     if (L.current) {
-      content = [h('span', { class: 'live-dot' }), h('span', { class: 'live-label' }, 'Now'), h('span', { class: 'live-name' }, L.current.stop.name)];
+      content = [
+        h('span', { class: 'live-meta' }, h('span', { class: 'live-dot' }), h('span', { class: 'live-label' }, 'Now')),
+        h('span', { class: 'live-name' }, L.current.stop.name),
+      ];
     } else if (L.next) {
       const wait = L.next.w.start - L.mins;
       content = [
-        h('span', { class: 'live-label' }, `Next ${formatClock(L.next.w.start)}`),
+        h('span', { class: 'live-meta' },
+          h('span', { class: 'live-label' }, `Next ${formatClock(L.next.w.start)}`),
+          h('span', { class: 'live-eta' }, `in ${humanizeMins(wait)}`)),
         h('span', { class: 'live-name' }, L.next.stop.name),
-        h('span', { class: 'live-eta' }, `in ${humanizeMins(wait)}`),
       ];
     } else {
-      content = [icon('check'), h('span', { class: 'live-name' }, 'That is a wrap for today')];
+      content = [h('span', { class: 'live-wrap' }, icon('check'), h('span', { class: 'live-name' }, 'That is a wrap for today'))];
     }
     fill(liveEl, ...content);
     liveEl.onclick = target ? () => hooks.actions.openStop(target.key) : null;
@@ -310,13 +446,24 @@ export function viewFilters() {
 /* ---------- Timeline ---------- */
 
 export function stopSignature(stop) {
-  return [stop.row, stop.name, stop.time, stop.tier, stop.tag, stop.quickTip, stop.fullNotes, stop.lat, stop.lng, stop.transitNext, stop.mapsUrl, stop.appleMapsUrl].join('\u0001');
+  return [stop.row, stop.done ? 1 : 0, stop.name, stop.time, stop.tier, stop.tag, stop.quickTip, stop.fullNotes, stop.lat, stop.lng, stop.transitNext, stop.mapsUrl, stop.appleMapsUrl].join('\u0001');
 }
 
 function buildStopBody(p) {
   const { stop, cityName, prevStop, canReorder, dayCount } = p;
   const details = detailsFor(stop, cityName);
   const parts = [];
+
+  // Primary navigation actions sit right at the top for instant street-side taps.
+  const appleHref = safeHttpsUrl(stop.appleMapsUrl) || buildAppleMapsUrl(stop.name, cityName, stop.lat, stop.lng);
+  const tile = (cls, href, ic, label) => externalLink(`qa${cls}`, href, [h('span', { class: 'qa-icon' }, icon(ic)), h('span', { class: 'qa-label' }, label)]);
+  parts.push(h('div', { class: 'quick-actions' },
+    tile(' qa-primary', buildGoogleDirectionsUrl(null, stop, cityName, ''), 'directions', 'Directions'),
+    tile('', placeUrl(stop, cityName), 'pin', 'Google'),
+    tile('', appleHref, 'nav', 'Apple'),
+    hasCoords(stop)
+      ? h('button', { class: 'qa', type: 'button', onClick: () => hooks.actions.focusStop(stop) }, h('span', { class: 'qa-icon' }, icon('map')), h('span', { class: 'qa-label' }, 'On map'))
+      : h('button', { class: 'qa', type: 'button', onClick: () => hooks.openStopModal(city.peek(), day.peek(), stop) }, h('span', { class: 'qa-icon' }, icon('pencil')), h('span', { class: 'qa-label' }, 'Edit'))));
 
   if (details.photos.length) {
     const gallery = buildPhotoGallery(details.photos, stop.name);
@@ -383,19 +530,16 @@ function buildStopBody(p) {
 
   if (details.logistics) parts.push(h('p', { class: 'logistics-copy' }, details.logistics));
 
-  const appleHref = safeHttpsUrl(stop.appleMapsUrl) || buildAppleMapsUrl(stop.name, cityName, stop.lat, stop.lng);
-  const tile = (cls, href, ic, label) => externalLink(`qa${cls}`, href, [h('span', { class: 'qa-icon' }, icon(ic)), h('span', { class: 'qa-label' }, label)]);
-  parts.push(h('div', { class: 'quick-actions' },
-    tile(' qa-primary', buildGoogleDirectionsUrl(null, stop, cityName, ''), 'directions', 'Directions'),
-    tile('', placeUrl(stop, cityName), 'pin', 'Google'),
-    tile('', appleHref, 'nav', 'Apple'),
-    hasCoords(stop)
-      ? h('button', { class: 'qa', type: 'button', onClick: () => hooks.actions.focusStop(stop) }, h('span', { class: 'qa-icon' }, icon('map')), h('span', { class: 'qa-label' }, 'On map'))
-      : h('button', { class: 'qa', type: 'button', onClick: () => hooks.openStopModal(city.peek(), day.peek(), stop) }, h('span', { class: 'qa-icon' }, icon('pencil')), h('span', { class: 'qa-label' }, 'Edit'))));
   parts.push(buildAlternatives(p, details));
   parts.push(h('div', { class: 'card-foot' },
-    h('button', { class: 'text-btn', type: 'button', onClick: () => hooks.openStopModal(city.peek(), day.peek(), stop) }, icon('pencil'), 'Edit stop'),
-    canReorder && dayCount > 1 ? h('span', { class: 'foot-hint' }, icon('grip'), 'Drag the handle to reorder') : null));
+    h('div', { class: 'card-foot-actions' },
+      h('button', {
+        class: `text-btn${stop.done ? ' is-done' : ''}`,
+        type: 'button',
+        onClick: () => hooks.actions.toggleDone(stop),
+      }, icon('check'), stop.done ? 'Checked off' : 'Mark done'),
+      h('button', { class: 'text-btn', type: 'button', onClick: () => hooks.openStopModal(city.peek(), day.peek(), stop) }, icon('pencil'), 'Edit stop')),
+    canReorder && dayCount > 1 ? h('span', { class: 'foot-hint' }, icon('grip'), 'Hold handle to reorder') : null));
 
   return parts;
 }
@@ -494,9 +638,19 @@ function createStopRow(item, key, index) {
   const tip = h('p', { class: 'stop-tip' });
   const meta = h('div', { class: 'stop-meta' });
   const thumb = h('div', { class: 'stop-thumb' });
-  const handle = h('button', { class: 'drag-handle', type: 'button', title: 'Drag to reorder', 'aria-label': 'Reorder: drag, or use the up and down arrow keys' }, icon('grip'));
+  const checkBtn = h('button', {
+    class: 'stop-check',
+    type: 'button',
+    title: 'Mark stop done',
+    'aria-pressed': 'false',
+    onClick: (e) => {
+      e.stopPropagation();
+      hooks.actions.toggleDone(rec.props.stop);
+    },
+  }, icon('check'));
+  const handle = h('button', { class: 'drag-handle', type: 'button', title: 'Hold and drag to reorder', 'aria-label': 'Reorder: hold and drag, or use the up and down arrow keys' }, icon('grip'));
   handle.addEventListener('click', (e) => e.stopPropagation());
-  handle.addEventListener('pointerdown', (e) => beginDrag(e, rec));
+  handle.addEventListener('pointerdown', (e) => armDrag(e, rec));
   handle.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
@@ -509,7 +663,7 @@ function createStopRow(item, key, index) {
   });
   const head = h('div', { class: 'stop-head', role: 'button', tabindex: '0' },
     h('div', { class: 'stop-head-text' }, eyebrow, name, tip, meta), thumb,
-    h('div', { class: 'stop-side' }, icon('chevron-down', 'stop-chevron'), handle));
+    h('div', { class: 'stop-side' }, checkBtn, icon('chevron-down', 'stop-chevron'), handle));
   const toggle = () => hooks.actions.toggleStop(key);
   head.addEventListener('click', toggle);
   head.addEventListener('keydown', (e) => {
@@ -522,7 +676,7 @@ function createStopRow(item, key, index) {
   const bodyWrap = h('div', { class: 'stop-body-wrap' }, body);
   const card = h('article', { class: 'stop-card' }, head, bodyWrap);
   const node = h('li', { class: 'tl-item', dataset: { key } }, timeCol, h('div', { class: 'tl-rail' }, nodeBtn), card);
-  Object.assign(rec, { node, nodeBtn, timeCol, eyebrow, name, tip, meta, thumb, head, body, card, handle });
+  Object.assign(rec, { node, nodeBtn, timeCol, eyebrow, name, tip, meta, thumb, head, body, card, checkBtn, handle });
   markEntering(node, index);
   return rec;
 }
@@ -581,11 +735,15 @@ function updateStopRow(rec, p) {
     }
     setText(rec.nodeBtn, String(num));
     rec.nodeBtn.setAttribute('aria-label', `Stop ${num}: show ${stop.name} on map`);
+    rec.checkBtn.setAttribute('aria-pressed', String(Boolean(stop.done)));
+    rec.checkBtn.setAttribute('aria-label', stop.done ? `Uncheck ${stop.name}` : `Mark ${stop.name} done`);
+    rec.checkBtn.title = stop.done ? 'Checked off (tap to undo)' : 'Mark stop done';
     rec.node.className = `tl-item tier-${tc}`;
   }
   const liveBadge = rec.eyebrow.querySelector('.live-badge');
   setText(liveBadge, liveState === 'now' ? 'Now' : liveState === 'next' ? 'Up next' : '');
   rec.eyebrow.classList.toggle('is-empty', !rec.eyebrow.textContent.trim());
+  rec.node.classList.toggle('is-done', Boolean(stop.done));
   rec.node.classList.toggle('is-past', liveState === 'past');
   rec.node.classList.toggle('is-now', liveState === 'now');
   rec.node.classList.toggle('is-next', liveState === 'next');
@@ -644,21 +802,76 @@ function updateHopRow(rec, item) {
 }
 
 /* ---------- Drag to reorder ----------
- * The handle on each card starts a drag at once (it has touch-action:none,
- * so the page itself still scrolls normally). While dragging, the list folds
- * to cards only, the card follows the finger and the others slide apart to
- * show where it will land. Dropping commits through hooks.actions.reorderStop.
+ * Touch requires a brief 220ms press-and-hold (cancelled immediately if the
+ * finger moves to scroll), so normal right-thumb scrolling never grabs a stop
+ * by accident. Mouse starts dragging after 5px of movement. While dragging,
+ * the list folds to cards only, the card follows the pointer and others slide
+ * apart. Dropping commits through hooks.actions.reorderStop.
  */
 let drag = null;
+let pendingDrag = null;
 
-function beginDrag(e, rec) {
-  if (drag || !rec.props.canReorder || rec.props.dayCount < 2) return;
+function cancelPendingDrag() {
+  if (!pendingDrag) return;
+  clearTimeout(pendingDrag.timer);
+  window.removeEventListener('pointermove', pendingDrag.onMove);
+  window.removeEventListener('pointerup', pendingDrag.onCancel);
+  window.removeEventListener('pointercancel', pendingDrag.onCancel);
+  window.removeEventListener('scroll', pendingDrag.onCancel, true);
+  pendingDrag = null;
+}
+
+function blockTouchScroll(e) {
+  if (drag) e.preventDefault();
+}
+
+function armDrag(e, rec) {
+  if (drag || pendingDrag || !rec.props.canReorder || rec.props.dayCount < 2) return;
   if (e.pointerType === 'mouse' && e.button !== 0) return;
-  e.preventDefault();
-  e.stopPropagation();
   const handle = e.currentTarget;
+  const startX = e.clientX;
+  const startY = e.clientY;
+  const pointerId = e.pointerId;
+  const isMouse = e.pointerType === 'mouse';
+  let lastY = startY;
+
+  const fire = () => {
+    cancelPendingDrag();
+    beginDrag({ handle, pointerId, clientY: lastY }, rec);
+  };
+
+  const onMove = (ev) => {
+    if (ev.pointerId !== pointerId) return;
+    lastY = ev.clientY;
+    const dx = ev.clientX - startX;
+    const dy = ev.clientY - startY;
+    const dist = Math.hypot(dx, dy);
+    if (isMouse) {
+      if (dist >= 5) fire();
+    } else if (dist > 8) {
+      // User is scrolling the timeline rather than holding to reorder.
+      cancelPendingDrag();
+    }
+  };
+
+  const onCancel = () => cancelPendingDrag();
+
+  pendingDrag = {
+    timer: isMouse ? 0 : setTimeout(fire, 220),
+    onMove,
+    onCancel,
+  };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerup', onCancel, { passive: true });
+  window.addEventListener('pointercancel', onCancel, { passive: true });
+  window.addEventListener('scroll', onCancel, { passive: true, capture: true });
+}
+
+function beginDrag(info, rec) {
+  if (drag || !rec.props.canReorder || rec.props.dayCount < 2) return;
+  const { handle, pointerId, clientY } = info;
   try {
-    handle.setPointerCapture(e.pointerId);
+    handle.setPointerCapture(pointerId);
   } catch (_err) {
     // Capture is a nicety; dragging still works without it
   }
@@ -681,15 +894,16 @@ function beginDrag(e, rec) {
   const slotEl = h('div', { class: 'drop-slot', 'aria-hidden': 'true' });
   slotEl.style.height = `${rects[from].h - 10}px`;
   list.appendChild(slotEl);
-  drag = { rec, handle, items, rects, from, to: -1, gap, startY: e.clientY, lastY: e.clientY, drift, scroll0: window.scrollY, raf: 0, list, slotEl };
+  drag = { rec, handle, items, rects, from, to: -1, gap, startY: clientY, lastY: clientY, drift, scroll0: window.scrollY, raf: 0, list, slotEl };
   rec.node.classList.add('is-dragging');
   positionDrag();
   requestAnimationFrame(() => document.body.classList.remove('drag-settle'));
-  handle.addEventListener('pointermove', onDragMove);
-  handle.addEventListener('pointerup', onDragEnd);
-  handle.addEventListener('pointercancel', onDragEnd);
+  window.addEventListener('pointermove', onDragMove);
+  window.addEventListener('pointerup', onDragEnd);
+  window.addEventListener('pointercancel', onDragEnd);
+  window.addEventListener('touchmove', blockTouchScroll, { passive: false });
   drag.raf = requestAnimationFrame(autoScrollDrag);
-  if (navigator.vibrate) navigator.vibrate(8);
+  if (navigator.vibrate) navigator.vibrate(10);
 }
 
 function onDragMove(e) {
@@ -743,9 +957,10 @@ function onDragEnd() {
   if (!d) return;
   drag = null;
   cancelAnimationFrame(d.raf);
-  d.handle.removeEventListener('pointermove', onDragMove);
-  d.handle.removeEventListener('pointerup', onDragEnd);
-  d.handle.removeEventListener('pointercancel', onDragEnd);
+  window.removeEventListener('pointermove', onDragMove);
+  window.removeEventListener('pointerup', onDragEnd);
+  window.removeEventListener('pointercancel', onDragEnd);
+  window.removeEventListener('touchmove', blockTouchScroll);
   let target = 0;
   if (d.to > d.from) for (let i = d.from + 1; i <= d.to; i += 1) target += d.rects[i].h + d.gap;
   else for (let i = d.to; i < d.from; i += 1) target -= d.rects[i].h + d.gap;
@@ -773,6 +988,7 @@ function onDragEnd() {
 export function viewTimeline() {
   const list = $('stops-list');
   const empty = $('empty-state');
+  const nextNav = $('day-next-nav');
   effect(() => {
     const c = city();
     const d = day();
@@ -787,6 +1003,7 @@ export function viewTimeline() {
       reconcile(list, [], () => '', () => null, () => {});
       fill(empty, h('strong', {}, c ? 'No days yet' : 'Nothing loaded yet'), h('span', {}, c ? 'Add a stop with the + button.' : 'Unlock your private trip from Settings.'));
       setHidden(empty, false);
+      if (nextNav) setHidden(nextNav, true);
       return;
     }
     if (!shown.length) {
@@ -795,6 +1012,7 @@ export function viewTimeline() {
         h('strong', {}, all.length ? 'Nothing matches this filter' : 'A blank day'),
         h('span', {}, all.length ? 'Tap All to see the full day.' : 'Tap + to add a place and City Flow will find the best slot.'));
       setHidden(empty, false);
+      if (nextNav) setHidden(nextNav, true);
       return;
     }
     setHidden(empty, true);
@@ -855,12 +1073,102 @@ export function viewTimeline() {
         else if (r.type === 'now') setText(rec.node.firstChild, formatClock(r.mins));
       }
     );
+
+    if (nextNav) {
+      const curDayIdx = activeDayIdx();
+      const prevDay = curDayIdx > 0 && c.days ? c.days[curDayIdx - 1] : null;
+      const nxt = nextStep();
+      if (!prevDay && !nxt) {
+        setHidden(nextNav, true);
+      } else {
+        const navBtns = [];
+        if (prevDay) {
+          const pp = dayParts(prevDay.label, curDayIdx - 1);
+          navBtns.push(h('button', {
+            class: 'day-nav-btn is-prev',
+            type: 'button',
+            onClick: () => hooks.actions.selectDay(curDayIdx - 1),
+          },
+          icon('chevron-left'),
+          h('span', { class: 'day-nav-text' },
+            h('span', { class: 'day-nav-kicker' }, 'Previous'),
+            h('strong', {}, pp.shortLabel))));
+        }
+        if (nxt) {
+          const np = dayParts(nxt.day.label, nxt.dayIdx);
+          const isNextCity = nxt.kind === 'city';
+          navBtns.push(h('button', {
+            class: `day-nav-btn is-next${isNextCity ? ' is-city' : ''}`,
+            type: 'button',
+            onClick: () => {
+              if (isNextCity) hooks.actions.selectCity(nxt.cityIdx, nxt.dayIdx);
+              else hooks.actions.selectDay(nxt.dayIdx);
+            },
+          },
+          h('span', { class: 'day-nav-text' },
+            h('span', { class: 'day-nav-kicker' }, isNextCity ? `Next city · ${np.shortLabel}` : `Next day · ${np.shortLabel}`),
+            h('strong', {}, isNextCity ? cityLabel(nxt.city.name) : (np.subtitle || np.shortLabel))),
+          icon('chevron-right')));
+        }
+        fill(nextNav, ...navBtns);
+        setHidden(nextNav, false);
+      }
+    }
   });
 }
 
 /* ---------- Trip / info pane ---------- */
 
 export function viewInfo() {
+  const routeCard = $('trip-route-card');
+  const routeList = $('trip-route-list');
+  const routeSummary = $('trip-route-summary');
+
+  effect(() => {
+    const allCities = cities();
+    if (!routeCard || !routeList) return;
+    if (allCities.length < 2) {
+      setHidden(routeCard, true);
+      return;
+    }
+    const active = activeCityIdx();
+    const groups = cityGroups();
+    const totalStops = allCities.reduce((sum, cc) => sum + (cc.days || []).reduce((n, dd) => n + (dd.stops || []).length, 0), 0);
+    setText(routeSummary, `${allCities.length} cities · ${totalStops} stops`);
+
+    const makeRouteBtn = (item) => {
+      const status = cityStatusBadge(item);
+      const isActive = item.idx === active;
+      return h('button', {
+        class: `route-row${isActive ? ' active' : ''}${item.status === 'past' ? ' is-past' : ''}${item.status === 'today' || item.status === 'active' ? ' is-now' : ''}`,
+        type: 'button',
+        onClick: () => {
+          hooks.actions.selectCity(item.idx);
+          hooks.actions.setTab('plan');
+        },
+      },
+      h('span', { class: 'route-dot', 'aria-hidden': 'true' }),
+      h('span', { class: 'route-text' },
+        h('span', { class: 'route-top' },
+          h('strong', { class: 'route-name' }, cityLabel(item.city.name)),
+          status ? h('span', { class: `city-status tone-${status.tone}` }, status.text) : null),
+        h('span', { class: 'route-meta' }, cityMetaLine(item.city))),
+      icon('chevron-right', 'glance-chevron'));
+    };
+
+    const parts = [];
+    if (groups.currentAndUpcoming.length) {
+      if (groups.past.length) parts.push(h('p', { class: 'route-group-label' }, 'Current & upcoming'));
+      parts.push(h('div', { class: 'route-group' }, ...groups.currentAndUpcoming.map(makeRouteBtn)));
+    }
+    if (groups.past.length) {
+      parts.push(h('p', { class: 'route-group-label is-past' }, 'Earlier on this trip'));
+      parts.push(h('div', { class: 'route-group is-past' }, ...groups.past.map(makeRouteBtn)));
+    }
+    fill(routeList, ...parts);
+    setHidden(routeCard, false);
+  });
+
   effect(() => {
     const c = city();
     const p = S.payload();
@@ -910,10 +1218,11 @@ export function viewInfo() {
         const btn = rec.node.firstChild;
         const stops = x.d.stops || [];
         const must = stops.filter((s) => s.tier === '#1 Must').length;
-        setText(btn.children[0].children[0], labelIsToday(x.d.label, t) ? 'Today' : p.weekday || 'Day');
+        const done = stops.filter((s) => s.done).length;
+        setText(btn.children[0].children[0], labelIsToday(x.d.label, t, c) ? 'Today' : p.weekday || 'Day');
         setText(btn.children[0].children[1], p.dateNum);
         setText(btn.children[1].children[0], p.subtitle || p.shortLabel);
-        setText(btn.children[1].children[1], [plural(stops.length, 'stop'), must ? `${must} must` : '', stops.length ? dayTimeSpan(stops).replace(' - ', '–') : ''].filter(Boolean).join(' · '));
+        setText(btn.children[1].children[1], [plural(stops.length, 'stop'), done ? `${done}/${stops.length} done` : '', must ? `${must} must` : '', stops.length ? dayTimeSpan(stops).replace(' - ', '–') : ''].filter(Boolean).join(' · '));
         btn.classList.toggle('active', x.idx === active);
       }
     );
@@ -999,7 +1308,7 @@ export function viewTabs() {
   });
 }
 
-export const MODALS = { stop: 'stop-modal-backdrop', place: 'place-modal-backdrop', connect: 'connect-modal-backdrop' };
+export const MODALS = { stop: 'stop-modal-backdrop', place: 'place-modal-backdrop', connect: 'connect-modal-backdrop', search: 'search-modal-backdrop' };
 
 export function viewModals() {
   let lastFocus = null;

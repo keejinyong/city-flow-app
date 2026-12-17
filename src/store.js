@@ -1,5 +1,42 @@
 /* Reactive signal store, derived schedule state, and shared UI hooks. */
 import { $ } from './dom.js';
+import {
+  parseStartMinutes,
+  parseDayDate,
+  splitDayLabel,
+  sortStopsChronologically,
+  isDaySortedByTime,
+  normalizePayloadSchedule,
+  pickDefaultDayIndex,
+  pickDefaultCityAndDay,
+  groupCitiesForDisplay,
+  findSameDayPeerCities,
+  findNextChronologicalStep,
+  stopWindow,
+  buildTripDateContext,
+  isCityDayToday,
+  cityDayKeys,
+  localTodayKey,
+} from './schedule.js';
+
+export {
+  parseStartMinutes,
+  parseDayDate,
+  splitDayLabel,
+  sortStopsChronologically,
+  isDaySortedByTime,
+  normalizePayloadSchedule,
+  pickDefaultDayIndex,
+  pickDefaultCityAndDay,
+  groupCitiesForDisplay,
+  findSameDayPeerCities,
+  findNextChronologicalStep,
+  stopWindow,
+  buildTripDateContext,
+  isCityDayToday,
+  cityDayKeys,
+  localTodayKey,
+};
 
 export const { signal, computed, effect, batch, untrack } = window.Reactive;
 
@@ -76,6 +113,8 @@ export const S = {
 };
 
 export const ui = {
+  cityPickedByUser: false,
+  selectedCityName: '',
   dayPickedByUser: false,
   selectSource: '',
   toastSeq: 0,
@@ -92,6 +131,7 @@ export const hooks = {
   closeStopModal: null,
   openPlaceModal: null,
   openAltSearch: null,
+  openSearchModal: null,
 };
 
 export function markEntering(node, index) {
@@ -101,63 +141,6 @@ export function markEntering(node, index) {
   node.addEventListener('animationend', () => node.classList.remove('is-entering'), { once: true });
 }
 
-const MONTH_INDEX = {
-  jan: 0, january: 0,
-  feb: 1, february: 1,
-  mar: 2, march: 2,
-  apr: 3, april: 3,
-  may: 4,
-  jun: 5, june: 5,
-  jul: 6, july: 6,
-  aug: 7, august: 7,
-  sep: 8, sept: 8, september: 8,
-  oct: 9, october: 9,
-  nov: 10, november: 10,
-  dec: 11, december: 11,
-};
-
-export function parseStartMinutes(rawTime) {
-  const s = String(rawTime || '').trim();
-  if (!s) return Number.POSITIVE_INFINITY;
-  // Match 24h or 12h start time such as "08:35-09:15", "9:00 SHARP", "2:15 PM"
-  const m = s.match(/(\d{1,2}):(\d{2})\s*(am|pm)?/i);
-  if (m) {
-    let h = Number(m[1]);
-    const min = Number(m[2]);
-    const meridiem = (m[3] || '').toLowerCase();
-    if (meridiem === 'pm' && h < 12) h += 12;
-    if (meridiem === 'am' && h === 12) h = 0;
-    if (h >= 0 && h <= 29 && min >= 0 && min <= 59) {
-      return h * 60 + min;
-    }
-  }
-  const lower = s.toLowerCase();
-  if (lower.includes('morning')) return 9 * 60;
-  if (lower.includes('lunch') || lower.includes('midday')) return 12 * 60 + 30;
-  if (lower.includes('afternoon')) return 14 * 60 + 30;
-  if (lower.includes('evening') || lower.includes('dinner')) return 19 * 60;
-  if (lower.includes('night')) return 21 * 60 + 30;
-  return Number.POSITIVE_INFINITY;
-}
-
-export function parseDayDate(label) {
-  const s = String(label || '');
-  // Match "Mon 7 Dec", "8 Dec", "Dec 8", "14 Jan"
-  let m = s.match(/\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\b/i);
-  if (m) {
-    const month = MONTH_INDEX[m[2].toLowerCase()];
-    const day = Number(m[1]);
-    if (month !== undefined && day >= 1 && day <= 31) return { month, day };
-  }
-  m = s.match(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+(\d{1,2})\b/i);
-  if (m) {
-    const month = MONTH_INDEX[m[1].toLowerCase()];
-    const day = Number(m[2]);
-    if (month !== undefined && day >= 1 && day <= 31) return { month, day };
-  }
-  return null;
-}
-
 export function isDayToday(label) {
   const parsed = parseDayDate(label);
   if (!parsed) return false;
@@ -165,82 +148,31 @@ export function isDayToday(label) {
   return now.getMonth() === parsed.month && now.getDate() === parsed.day;
 }
 
-export function splitDayLabel(label) {
-  const raw = String(label || '').trim();
-  const parenIdx = raw.indexOf('(');
-  if (parenIdx > 0 && raw.endsWith(')')) {
-    return {
-      shortLabel: raw.slice(0, parenIdx).trim(),
-      subtitle: raw.slice(parenIdx + 1, -1).trim(),
-    };
-  }
-  return { shortLabel: raw, subtitle: '' };
-}
-
-export function sortStopsChronologically(stops) {
-  if (!Array.isArray(stops)) return [];
-  return stops
-    .map((stop, index) => ({ stop, index, mins: parseStartMinutes(stop.time) }))
-    .sort((a, b) => (a.mins !== b.mins ? a.mins - b.mins : a.index - b.index))
-    .map((item) => item.stop);
-}
-
-export function isDaySortedByTime(day) {
-  if (!day || !Array.isArray(day.stops) || day.stops.length < 2) return true;
-  let prev = -1;
-  for (const s of day.stops) {
-    const cur = parseStartMinutes(s.time);
-    if (cur < prev) return false;
-    prev = cur;
-  }
-  return true;
-}
-
-export function normalizePayloadSchedule(payload, preserveStopOrder) {
-  if (!payload || !Array.isArray(payload.cities)) return payload;
-  payload.cities.forEach((city) => {
-    if (!Array.isArray(city.days)) return;
-    // Sort days chronologically if dates are parseable (wrap Dec -> Jan cleanly)
-    const dated = city.days.map((d, idx) => ({ d, idx, dt: parseDayDate(d.label) }));
-    const hasDec = dated.some((x) => x.dt && x.dt.month === 11);
-    const hasJan = dated.some((x) => x.dt && x.dt.month <= 2);
-    if (dated.every((x) => x.dt)) {
-      dated.sort((a, b) => {
-        const am = hasDec && hasJan && a.dt.month <= 2 ? a.dt.month + 12 : a.dt.month;
-        const bm = hasDec && hasJan && b.dt.month <= 2 ? b.dt.month + 12 : b.dt.month;
-        if (am !== bm) return am - bm;
-        if (a.dt.day !== b.dt.day) return a.dt.day - b.dt.day;
-        return a.idx - b.idx;
-      });
-      city.days = dated.map((x) => x.d);
-    }
-    if (!preserveStopOrder) {
-      city.days.forEach((day) => {
-        day.stops = sortStopsChronologically(day.stops);
-      });
-    }
-  });
-  return payload;
-}
-
-export function pickDefaultDayIndex(city) {
-  if (!city || !Array.isArray(city.days) || !city.days.length) return 0;
-  const todayIdx = city.days.findIndex((d) => isDayToday(d.label));
-  return todayIdx >= 0 ? todayIdx : 0;
-}
-
-
 export function stopKey(cityName, dayLabel, stop) {
   return `${cityName}::${dayLabel}::${stop.row}::${stop.name}`;
 }
 
 export function setPayloadWithSchedule(payload, preserveStopOrder) {
-  const normalized = normalizePayloadSchedule(payload, preserveStopOrder);
+  const now = S.now.peek();
+  const normalized = normalizePayloadSchedule(payload, preserveStopOrder, now);
   batch(() => {
     S.payload.set(normalized);
-    if (!ui.dayPickedByUser) {
-      const list = (normalized && normalized.cities) || [];
-      S.dayIdx.set(pickDefaultDayIndex(list[S.cityIdx.peek()] || list[0]));
+    const list = (normalized && normalized.cities) || [];
+    const ctx = buildTripDateContext(list, now);
+    if (ui.cityPickedByUser && ui.selectedCityName) {
+      const keptIdx = list.findIndex((c) => c.name === ui.selectedCityName);
+      if (keptIdx >= 0) {
+        S.cityIdx.set(keptIdx);
+        if (!ui.dayPickedByUser) {
+          S.dayIdx.set(pickDefaultDayIndex(list[keptIdx], now, ctx));
+        }
+        return;
+      }
+    }
+    const def = pickDefaultCityAndDay(list, now);
+    S.cityIdx.set(def.cityIdx);
+    if (!ui.dayPickedByUser || !ui.cityPickedByUser) {
+      S.dayIdx.set(def.dayIdx);
     }
   });
 }
@@ -261,7 +193,7 @@ export const cities = computed(() => {
 export const activeCityIdx = computed(() => {
   const n = cities().length;
   const i = S.cityIdx();
-  return i < n ? i : 0;
+  return i >= 0 && i < n ? i : 0;
 });
 
 export const city = computed(() => cities()[activeCityIdx()] || null, ALWAYS);
@@ -270,7 +202,7 @@ export const activeDayIdx = computed(() => {
   const c = city();
   const n = c && Array.isArray(c.days) ? c.days.length : 0;
   const i = S.dayIdx();
-  return i < n ? i : 0;
+  return i >= 0 && i < n ? i : 0;
 });
 
 export const day = computed(() => {
@@ -307,10 +239,25 @@ export const isDark = computed(() => S.theme() === 'dark' || (S.theme() === 'aut
 
 export const today = computed(() => {
   const n = S.now();
-  return { month: n.getMonth(), day: n.getDate() };
-}, { equals: (a, b) => a.month === b.month && a.day === b.day });
+  return { year: n.getFullYear(), month: n.getMonth(), day: n.getDate(), key: localTodayKey(n) };
+}, { equals: (a, b) => a.key === b.key });
 
-export function labelIsToday(label, t) {
+export const tripDateContext = computed(() => {
+  today();
+  return buildTripDateContext(cities(), S.now.peek());
+}, ALWAYS);
+
+export const cityGroups = computed(() => groupCitiesForDisplay(cities(), S.now()), ALWAYS);
+
+export const sameDayPeers = computed(() => findSameDayPeerCities(cities(), activeCityIdx(), activeDayIdx(), S.now()), ALWAYS);
+
+export const nextStep = computed(() => findNextChronologicalStep(cities(), activeCityIdx(), activeDayIdx(), S.now()), ALWAYS);
+
+export function labelIsToday(label, t, cityObj) {
+  if (cityObj && Array.isArray(cityObj.days)) {
+    const idx = cityObj.days.findIndex((d) => d.label === label);
+    if (idx >= 0) return isCityDayToday(cityObj, idx, S.now.peek(), tripDateContext.peek());
+  }
   const parsed = parseDayDate(label);
   return Boolean(parsed && parsed.month === t.month && parsed.day === t.day);
 }
@@ -325,27 +272,12 @@ export function hasCoords(stop) {
   return typeof stop.lat === 'number' && typeof stop.lng === 'number' && Number.isFinite(stop.lat) && Number.isFinite(stop.lng);
 }
 
-// Start and end minutes for a stop: explicit "09:00-10:30" range, else up to
-// the next stop (max 2h), else one hour.
-export function stopWindow(stops, i) {
-  const s = stops[i];
-  const start = parseStartMinutes(s.time);
-  if (!Number.isFinite(start)) return null;
-  const m = String(s.time || '').match(/\d{1,2}:\d{2}\s*(?:am|pm)?\s*[-–]\s*(\d{1,2}:\d{2}\s*(?:am|pm)?)/i);
-  let end = m ? parseStartMinutes(m[1]) : NaN;
-  if (Number.isFinite(end) && end <= start) end += 24 * 60;
-  if (!Number.isFinite(end)) {
-    const later = stops.slice(i + 1).map((x) => parseStartMinutes(x.time)).find((v) => Number.isFinite(v) && v > start);
-    end = later ? Math.min(later, start + 120) : start + 60;
-  }
-  return { start, end };
-}
-
 // Where "now" falls in today's plan. Null unless the open day is today.
 export const live = computed(() => {
   const c = city();
   const d = day();
-  if (!c || !d || !labelIsToday(d.label, today())) return null;
+  const dIdx = activeDayIdx();
+  if (!c || !d || !isCityDayToday(c, dIdx, S.now(), tripDateContext())) return null;
   const now = S.now();
   const mins = now.getHours() * 60 + now.getMinutes();
   const stops = d.stops || [];
@@ -414,5 +346,7 @@ export function resetSelection() {
   S.filter.set('All');
   S.selectedKey.set(null);
   S.expanded.set(new Set());
+  ui.cityPickedByUser = false;
+  ui.selectedCityName = '';
   ui.dayPickedByUser = false;
 }

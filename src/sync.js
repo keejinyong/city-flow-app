@@ -507,7 +507,9 @@ export function applyPreviewPayload(parsed, label) {
     setPayloadWithSchedule(parsed, false);
     setSyncIndicator('info', 'Preview');
   });
-  showToast(label || `Previewing ${parsed.cities[0].name}`, 'info');
+  const active = city.peek();
+  const name = active ? active.name : parsed.cities[0].name;
+  showToast(label || (parsed.cities.length > 1 ? `Previewing ${parsed.cities.length} cities · ${name}` : `Previewing ${name}`), 'info');
 }
 
 export function loadPreviewJsonText(text) {
@@ -589,8 +591,9 @@ export function buildWeatherCitiesUrl() {
   }
   const entries = [];
   const seen = new Set();
+  let activeEntryIdx = 0;
 
-  payload.cities.forEach((c) => {
+  payload.cities.forEach((c, idx) => {
     const name = cleanWeatherToken(String(c?.name || '').replace(/\s*\(Sample\)\s*$/i, ''), 60);
     if (!name) return;
     const lats = [];
@@ -609,6 +612,7 @@ export function buildWeatherCitiesUrl() {
     const lat = medianNum(lats).toFixed(4);
     const lng = medianNum(lngs).toFixed(4);
     const dr = cleanWeatherToken(c.dateRange || '', 28);
+    if (idx === cityIdx) activeEntryIdx = entries.length;
     seen.add(name.toLowerCase());
     entries.push(dr ? `${name}~${lat}~${lng}~~${dr}` : `${name}~${lat}~${lng}~`);
   });
@@ -631,7 +635,7 @@ export function buildWeatherCitiesUrl() {
   }
   const params = new URLSearchParams();
   params.set('c', entries.slice(0, 30).join('|'));
-  const activeIdx = Math.max(0, Math.min(cityIdx, entries.length - 1));
+  const activeIdx = Math.max(0, Math.min(activeEntryIdx, entries.length - 1));
   params.set('a', String(activeIdx));
   params.set('from', 'cityflow');
   return `${WEATHER_APP_URL}?${params.toString()}`;

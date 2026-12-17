@@ -1,10 +1,10 @@
-/* Smart Add Place modal, Stop Editor modal, and Settings/Connect modal. */
+/* Smart Add Place modal, Stop Editor modal, Global Trip Search modal, and Settings/Connect modal. */
 import { $, h, icon, fill, setText, setHidden } from './dom.js';
 import {
-  S, ui, hooks, signal, effect, batch, city, day, mode,
+  S, ui, hooks, signal, effect, batch, cities, activeCityIdx, city, day, mode,
   hasCoords, stopKey, parseDayDate, parseStartMinutes, splitDayLabel, showToast,
 } from './store.js';
-import { safeHttpsUrl, cleanQuickTip, cityLabel, dayParts, timeParts } from './format.js';
+import { safeHttpsUrl, cleanQuickTip, cityLabel, dayParts, timeParts, tagIcon, tagTone, plural } from './format.js';
 import { extractBundleKey, postMutation, persistPatch, logAltOp } from './sync.js';
 import { slotContext } from './timeline.js';
 
@@ -397,4 +397,219 @@ export async function copyTextSafe(text) {
   }
   document.body.removeChild(ta);
   return ok;
+}
+
+/* =====================================================================
+ * Global Trip Search (all cities, days, stops, alternatives, skips)
+ * ===================================================================== */
+
+const searchQuery = signal('');
+const QUICK_SEARCHES = ['Coffee', 'Food', 'Laundry', 'Sunset', 'Cash', 'Bus', 'Must'];
+
+function foldText(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+function buildSnippet(text, tokens) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const folded = foldText(clean);
+  let hit = -1;
+  for (const tok of tokens) {
+    const idx = folded.indexOf(tok);
+    if (idx >= 0 && (hit < 0 || idx < hit)) hit = idx;
+  }
+  if (hit < 0 || clean.length <= 110) return clean.slice(0, 120);
+  const start = Math.max(0, hit - 32);
+  const slice = clean.slice(start, start + 115).trim();
+  return `${start > 0 ? '…' : ''}${slice}${start + 115 < clean.length ? '…' : ''}`;
+}
+
+function searchTripItems(allCities, rawQuery, curCityIdx) {
+  const tokens = foldText(rawQuery).split(/\s+/).filter(Boolean);
+  if (!tokens.length) return [];
+  const results = [];
+
+  allCities.forEach((c, cIdx) => {
+    const cLabel = cityLabel(c.name);
+    const cFold = foldText(cLabel);
+    const inCurrentCity = cIdx === curCityIdx;
+
+    (c.days || []).forEach((d, dIdx) => {
+      const dp = dayParts(d.label, dIdx);
+      const dFold = foldText(dp.shortLabel);
+      (d.stops || []).forEach((stop) => {
+        const nameFold = foldText(stop.name);
+        const tagFold = foldText(stop.tag);
+        const tierFold = foldText(stop.tier);
+        const tipFold = foldText(stop.quickTip);
+        const notesFold = foldText(stop.fullNotes);
+        const haystack = `${cFold} ${dFold} ${nameFold} ${tagFold} ${tierFold} ${tipFold} ${notesFold}`;
+        if (!tokens.every((tok) => haystack.includes(tok))) return;
+
+        let score = inCurrentCity ? 15 : 0;
+        let matchWhere = '';
+        tokens.forEach((tok) => {
+          if (nameFold.startsWith(tok)) score += 60;
+          else if (nameFold.includes(tok)) score += 40;
+          else if (tagFold.includes(tok) || tierFold.includes(tok)) score += 20;
+          else if (tipFold.includes(tok)) score += 16;
+          else if (cFold.includes(tok) || dFold.includes(tok)) score += 10;
+          else score += 6;
+        });
+        if (!tokens.some((tok) => nameFold.includes(tok) || tipFold.includes(tok)) && notesFold) {
+          matchWhere = buildSnippet(stop.fullNotes, tokens);
+        }
+        results.push({
+          kind: 'stop',
+          score,
+          cityIdx: cIdx,
+          dayIdx: dIdx,
+          cityName: cLabel,
+          dayShort: dp.shortLabel,
+          time: timeParts(stop.time).start,
+          name: stop.name,
+          tag: stop.tag || '',
+          done: Boolean(stop.done),
+          tip: cleanQuickTip(stop.quickTip) || matchWhere,
+          key: stopKey(c.name, d.label, stop),
+        });
+      });
+    });
+
+    (c.skips || []).forEach((sk) => {
+      const nameFold = foldText(sk.name);
+      const reasonFold = foldText(sk.reason);
+      const haystack = `${cFold} skip ${nameFold} ${reasonFold}`;
+      if (!tokens.every((tok) => haystack.includes(tok))) return;
+      results.push({
+        kind: 'skip',
+        score: (inCurrentCity ? 10 : 0) + (tokens.some((tok) => nameFold.includes(tok)) ? 14 : 4),
+        cityIdx: cIdx,
+        dayIdx: 0,
+        cityName: cLabel,
+        dayShort: 'Skipped / trap',
+        time: '',
+        name: sk.name,
+        tag: 'Skip',
+        done: false,
+        tip: sk.reason || '',
+        key: '',
+      });
+    });
+  });
+
+  results.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.cityIdx - b.cityIdx || a.dayIdx - b.dayIdx));
+  return results;
+}
+
+export function openSearchModal(initialQuery) {
+  const q = typeof initialQuery === 'string' ? initialQuery : '';
+  searchQuery.set(q);
+  const input = $('trip-search-input');
+  if (input) input.value = q;
+  hooks.actions.openModal('search');
+  setTimeout(() => {
+    if (input) input.focus();
+  }, 80);
+}
+
+export function viewSearchModal() {
+  const chipsEl = $('search-quick-chips');
+  const statusEl = $('search-status');
+  const listEl = $('search-results');
+  const clearBtn = $('trip-search-clear');
+  if (!listEl) return;
+
+  effect(() => {
+    const q = searchQuery();
+    const allCities = cities();
+    const curIdx = activeCityIdx();
+    const trimmed = q.trim();
+    if (clearBtn) setHidden(clearBtn, !q);
+
+    if (chipsEl) {
+      fill(chipsEl, ...QUICK_SEARCHES.map((term) =>
+        h('button', {
+          class: `search-quick-chip${foldText(trimmed) === foldText(term) ? ' active' : ''}`,
+          type: 'button',
+          onClick: () => {
+            searchQuery.set(term);
+            const input = $('trip-search-input');
+            if (input) {
+              input.value = term;
+              input.focus();
+            }
+          },
+        }, term)));
+    }
+
+    const totalStops = allCities.reduce((sum, cc) => sum + (cc.days || []).reduce((n, dd) => n + (dd.stops || []).length, 0), 0);
+    if (!trimmed) {
+      setText(statusEl, allCities.length > 1
+        ? `Searching ${plural(totalStops, 'stop')} across ${plural(allCities.length, 'city')}.`
+        : `Searching ${plural(totalStops, 'stop')}.`);
+      fill(listEl);
+      return;
+    }
+
+    const matches = searchTripItems(allCities, trimmed, curIdx);
+    if (!matches.length) {
+      setText(statusEl, `No matches for "${trimmed}".`);
+      fill(listEl, h('li', { class: 'place-status' }, 'Try a shorter word, a city name, or a tag like Coffee or Food.'));
+      return;
+    }
+
+    const shown = matches.slice(0, 40);
+    setText(statusEl, matches.length > shown.length
+      ? `Showing top ${shown.length} of ${matches.length} matches`
+      : plural(matches.length, 'match').replace('matchs', 'matches'));
+
+    fill(listEl, ...shown.map((item) =>
+      h('li', {},
+        h('button', {
+          class: `search-result${item.kind === 'skip' ? ' is-skip' : ''}${item.done ? ' is-done' : ''}`,
+          type: 'button',
+          onClick: () => {
+            if (item.kind === 'skip') {
+              hooks.actions.selectCity(item.cityIdx);
+              hooks.actions.closeModal();
+              hooks.actions.setTab('info');
+            } else {
+              hooks.actions.jumpToStop(item.cityIdx, item.dayIdx, item.key);
+            }
+          },
+        },
+        h('span', { class: `search-result-icon tone-${tagTone(item.tag)}` }, icon(item.kind === 'skip' ? 'ban' : tagIcon(item.tag))),
+        h('span', { class: 'search-result-body' },
+          h('span', { class: 'search-result-meta' },
+            h('strong', {}, item.cityName),
+            item.dayShort ? ` · ${item.dayShort}` : '',
+            item.time ? ` · ${item.time}` : ''),
+          h('span', { class: 'search-result-name' }, item.name),
+          item.tip ? h('span', { class: 'search-result-tip' }, item.tip) : null),
+        icon('chevron-right', 'place-result-chevron')))));
+  });
+}
+
+export function wireSearchModal() {
+  const closeBtn = $('close-search-modal');
+  const input = $('trip-search-input');
+  const clearBtn = $('trip-search-clear');
+  if (closeBtn) closeBtn.addEventListener('click', hooks.actions.closeModal);
+  if (input) {
+    input.addEventListener('input', (e) => searchQuery.set(e.target.value));
+  }
+  if (clearBtn) {
+    clearBtn.addEventListener('click', () => {
+      searchQuery.set('');
+      if (input) {
+        input.value = '';
+        input.focus();
+      }
+    });
+  }
 }
