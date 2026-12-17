@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Syntax check JS files
+        run: |
+          for f in geo.js reactive.js place-planner.js alternatives.js place-lookup.js sw.js src/*.js; do
+            node --check "$f"
+          done
+
+      - name: Unit tests
+        run: node --test tests/*.test.mjs
+
+      - name: Headless Chrome smoke test
+        run: node tests/smoke.mjs
