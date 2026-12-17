@@ -487,8 +487,8 @@
             const st = stops.find((y) => y.row === x.row) || x;
             reasons.push(
               trimCostPerMin(st, place) < 0.5
-                ? `Folds into ${shortName(x)}: ${x.trimmed} min of that walk goes here instead`
-                : `Trims ${shortName(x)} by ${x.trimmed} min`
+                ? `Uses ${x.trimmed} min of the ${shortName(x)} block`
+                : `Shortens ${shortName(x)} by ${x.trimmed} min`
             );
           });
         const moved = shifts.filter((x) => x.mins > 0);
@@ -500,7 +500,7 @@
               : `Moves ${shortName(first)} and ${moved.length - 1} more stop${moved.length > 2 ? 's' : ''} up to ${first.mins} min later`
           );
         } else if (next) {
-          reasons.push('Fits in the existing gap, nothing else moves');
+          reasons.push('Fits cleanly without shifting other stops');
         }
 
         options.push({
@@ -578,7 +578,7 @@
       lines.push(`Community: "${truncate(details.review.text, 200)}" (Google review${stars})`);
     }
     if (details.website) lines.push(`Website: ${details.website}`);
-    lines.push(`Added in City Flow ${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} (${details.source || 'map search'}); slot picked automatically.`);
+    lines.push(`Added ${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} via ${details.source || 'map search'}.`);
     const photos = (details.photos || []).filter((p) => p && /^https:\/\//.test(p.url)).slice(0, 3);
     if (photos.length) {
       lines.push('Photos:');

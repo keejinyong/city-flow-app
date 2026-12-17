@@ -442,11 +442,11 @@ export function syncDoneMapFromPayload(payload) {
 
 export async function decryptBundle(encObj, keyB64Url) {
   if (!window.crypto || !window.crypto.subtle) {
-    throw new Error('Web Crypto requires HTTPS');
+    throw new Error('Private trips need a secure HTTPS connection');
   }
   const rawKey = base64UrlToBytes(keyB64Url);
   if (rawKey.byteLength !== 32) {
-    throw new Error('Passkey must decode to 32 bytes');
+    throw new Error('Trip key looks incomplete or invalid');
   }
   const iv = base64ToBytes(encObj.iv);
   const ct = base64ToBytes(encObj.ct);
@@ -488,7 +488,7 @@ export async function decodePreviewParam(spec) {
   }
   if (isGzip) {
     if (typeof DecompressionStream === 'undefined') {
-      throw new Error('This browser cannot decompress gzip preview links; load the JSON file instead');
+      throw new Error('This browser cannot open compressed preview links. Try loading the JSON file instead.');
     }
     const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
     const text = await new Response(stream).text();
@@ -499,7 +499,7 @@ export async function decodePreviewParam(spec) {
 
 export function applyPreviewPayload(parsed, label) {
   if (!parsed || !Array.isArray(parsed.cities) || !parsed.cities.length) {
-    throw new Error('Preview JSON must include a non-empty cities array');
+    throw new Error('That file does not have any cities in it');
   }
   batch(() => {
     S.previewMode.set(true);
@@ -534,25 +534,25 @@ export function checkHashAutoConnect() {
     scrubUrlHash();
     const cleanApi = safeHttpsUrl(api);
     if (!cleanApi) {
-      showToast('Partner link ignored: API URL must use https://');
+      showToast('Partner link ignored: link must start with https://', 'err');
       return false;
     }
     S.previewMode.set(false);
     saveStoredConfig(cleanApi, k);
     saveStoredBundleKey('');
-    showToast('Connected via Partner Link');
+    showToast('Connected to your Google Sheet');
     return 'sheet';
   }
   if (k) {
     scrubUrlHash();
     if (!isValidBundleKey(k)) {
-      showToast('Magic link passkey is invalid');
+      showToast('That trip link does not look valid', 'err');
       return false;
     }
     S.previewMode.set(false);
     saveStoredBundleKey(k.trim());
     saveStoredConfig('', '');
-    showToast('Trip unlocked via Magic Link');
+    showToast('Private trip opened');
     return 'bundle';
   }
   return false;
@@ -569,7 +569,7 @@ export function buildMagicLinkUrl(bundleKey) {
 }
 
 function medianNum(nums) {
-  const sorted = nums.filter((n) => typeof n === 'number' && Number.isFinite(n)).slice().sort((a, b) => a - b);
+  const sorted = nums.filter((n) => typeof n === 'number' && Number.isFinite(n)).toSorted((a, b) => a - b);
   if (!sorted.length) return null;
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
@@ -743,28 +743,28 @@ export async function fetchEncryptedBundle(quiet) {
     }
     setPayloadWithSchedule(activePayload, false);
     S.lastSyncedAt.set(new Date());
-    setSyncIndicator('ok', 'Unlocked');
+    setSyncIndicator('ok', 'Private');
     if (!quiet && !(localSaved && localSaved.baseUpdatedAt !== serverUpdated)) {
-      showToast('Private trip unlocked');
+      showToast('Private trip loaded');
     }
   } catch (err) {
     const localSaved = loadBundleLocal();
     const errName = err && err.name ? String(err.name) : '';
     const errMsg = err && err.message ? String(err.message) : String(err);
-    if (errName === 'OperationError' || /passkey|32 bytes|invalid/i.test(errMsg)) {
+    if (errName === 'OperationError' || /key|incomplete|invalid/i.test(errMsg)) {
       setSyncIndicator('err', 'Wrong key');
-      showToast('Wrong passkey or unreadable bundle');
+      showToast('Wrong trip key or unreadable trip file', 'err');
       if (hooks.openConnectModal) hooks.openConnectModal();
       return;
     }
     if (localSaved && localSaved.payload) {
       setPayloadWithSchedule(localSaved.payload, false);
       setSyncIndicator('err', 'Offline');
-      if (!quiet) showToast('Offline: showing saved private itinerary');
+      if (!quiet) showToast('Offline: showing saved trip');
       return;
     }
     setSyncIndicator('err', 'Load error');
-    showToast(`Could not load private bundle: ${errMsg}`);
+    showToast(`Could not load private trip: ${errMsg}`, 'err');
   }
 }
 

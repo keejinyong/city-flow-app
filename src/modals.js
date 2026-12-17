@@ -44,8 +44,8 @@ export function openPlaceModal(altFor) {
     adding: false,
     altFor: altFor || null,
     note: window.PlaceLookup && PlaceLookup.getKey()
-      ? `Searching Google near ${cityLabel(c.name)}`
-      : `Searching OpenStreetMap near ${cityLabel(c.name)}. Add a Google key in Settings for ratings and photos.`,
+      ? `Google search near ${cityLabel(c.name)}`
+      : `OpenStreetMap search near ${cityLabel(c.name)} (add a Google key in Settings for ratings and photos).`,
   });
   hooks.actions.openModal('place');
   setTimeout(() => $('place-query').focus(), 80);
@@ -70,16 +70,22 @@ async function pickPlaceResult(i) {
   const c = city.peek();
   const r = place.peek().results[i];
   if (!c || !r) return;
-  patchPlace({ picked: i, phase: 'planning', note: `Planning ${r.name}…`, details: null, plan: null });
+  patchPlace({ picked: i, phase: 'planning', note: `Checking ${r.name}…`, details: null, plan: null });
   try {
     const details = await PlaceLookup.details(r);
     if (place.peek().altFor) {
       patchPlace({ phase: 'planned', details, plan: { options: [], alt: true }, choice: 0, note: `Details from ${details.source}` });
-      return;
+    } else {
+      const profile = PlacePlanner.profileForTypes(details.types);
+      const plan = PlacePlanner.planPlacement(c.days || [], { lat: details.lat, lng: details.lng, hours: details.hours, profile }, new Date());
+      patchPlace({ phase: 'planned', details, plan, choice: 0, note: `Details from ${details.source}` });
     }
-    const profile = PlacePlanner.profileForTypes(details.types);
-    const plan = PlacePlanner.planPlacement(c.days || [], { lat: details.lat, lng: details.lng, hours: details.hours, profile }, new Date());
-    patchPlace({ phase: 'planned', details, plan, choice: 0, note: `Details from ${details.source}` });
+    requestAnimationFrame(() => {
+      const planEl = $('place-plan');
+      if (planEl && !planEl.hidden) {
+        planEl.scrollIntoView({ behavior: S.reducedMotion.peek() ? 'auto' : 'smooth', block: 'nearest' });
+      }
+    });
   } catch (err) {
     patchPlace({ phase: 'results', note: `Could not load details: ${err.message || err}` });
   }
@@ -93,7 +99,7 @@ export function viewPlaceModal() {
     if (st.phase === 'searching') {
       fill(resultsEl, h('li', { class: 'place-status' }, h('span', { class: 'spinner' }), 'Searching…'));
     } else if (st.phase === 'empty') {
-      fill(resultsEl, h('li', { class: 'place-status' }, 'No match. Try adding the street or neighbourhood.'));
+      fill(resultsEl, h('li', { class: 'place-status' }, 'No match. Try adding a street name or neighborhood.'));
     } else if (st.phase === 'error') {
       fill(resultsEl, h('li', { class: 'place-status tone-err' }, st.note));
     } else {
@@ -108,10 +114,10 @@ export function viewPlaceModal() {
     const addBtn = $('place-add-btn');
     const d = st.details;
     const alt = st.altFor;
-    setText($('place-modal-title'), alt ? 'Add an alternative' : 'Add a place');
-    setText($('place-modal-sub'), alt ? `A backup for ${alt.name} at ${timeParts(alt.time).start}. City Flow ranks it with the others.` : 'Find it and City Flow slots it into the best day and gap.');
-    setText($('place-plan-eyebrow'), alt ? 'How it compares' : 'Where it fits best');
-    setText(addBtn, alt ? 'Add as alternative' : 'Add to plan');
+    setText($('place-modal-title'), alt ? 'Add a backup' : 'Add a place');
+    setText($('place-modal-sub'), alt ? `Backup for ${alt.name} at ${timeParts(alt.time).start}.` : 'Search for a spot and pick the best day and time for it.');
+    setText($('place-plan-eyebrow'), alt ? 'How it compares' : 'Suggested slots');
+    setText(addBtn, alt ? 'Save backup' : 'Add to plan');
     setHidden($('place-manual-btn'), Boolean(alt));
     setHidden($('place-options'), Boolean(alt));
     if (!d || !st.plan) {
@@ -133,14 +139,14 @@ export function viewPlaceModal() {
       const target = findStopByRow(alt.row);
       const chips = target ? altPreviewChips(target.stop, target.index, target.stops, alt.dayLabel, d) : [];
       fill(reasons, ...chips.map((chip) => h('li', { class: chip.tone === 'bad' ? 'tone-err' : '' }, icon(chip.tone === 'bad' ? 'alert' : 'check'), chip.text)),
-        chips.length ? null : h('li', { class: 'muted' }, icon('swap'), 'Saved under the stop as a ranked alternative.'));
+        chips.length ? null : h('li', { class: 'muted' }, icon('swap'), 'Saved under this stop as a backup.'));
       addBtn.disabled = st.adding || !target;
       return;
     }
     const opts = st.plan.options || [];
     if (!opts.length) {
       fill($('place-options'));
-      fill(reasons, h('li', { class: 'tone-err' }, icon('alert'), 'No open slot on the remaining days.'),
+      fill(reasons, h('li', { class: 'tone-err' }, icon('alert'), 'No open slot left on the remaining days.'),
         ...(st.plan.skippedDays || []).map((s) => h('li', {}, icon('x'), `${splitDayLabel(s.label).shortLabel}: ${s.reason}`)));
       addBtn.disabled = true;
       return;
@@ -152,7 +158,7 @@ export function viewPlaceModal() {
         h('span', { class: 'place-option-time' }, o.time))));
     const chosen = opts[st.choice] || opts[0];
     fill(reasons, ...chosen.reasons.map((t) => h('li', {}, icon('check'), t)),
-      mode.peek() === 'demo' ? h('li', { class: 'muted' }, icon('lock'), 'Demo mode: saved in this browser only.') : null);
+      mode.peek() === 'demo' ? h('li', { class: 'muted' }, icon('lock'), 'Sample trip: saved in this browser only.') : null);
     addBtn.disabled = st.adding;
   });
 }
@@ -341,13 +347,13 @@ export function viewConnectModal() {
     setHidden($('copy-magic-link-btn'), !valid);
     setHidden($('reset-bundle-local-btn'), !S.bundleKey());
     const preview = $('magic-preview');
-    setText(preview, valid ? `${window.location.origin}${window.location.pathname}#k=… (passkey ready, tap Copy to share)` : '');
+    setText(preview, valid ? 'Trip link ready. Tap Copy trip link to share.' : '');
     setHidden(preview, !valid);
   });
   effect(() => {
     const apiUrl = safeHttpsUrl(connForm.apiUrl());
     const key = connForm.accessKey();
-    if (apiUrl) setText($('share-preview'), `${new URL(apiUrl).origin}/…/exec (key ${key ? 'included in link' : 'none'})`);
+    if (apiUrl) setText($('share-preview'), `Sheet connected${key ? ' (passcode included)' : ''}`);
     setHidden($('share-box'), !apiUrl);
   });
   effect(() => {
@@ -550,8 +556,8 @@ export function viewSearchModal() {
     const totalStops = allCities.reduce((sum, cc) => sum + (cc.days || []).reduce((n, dd) => n + (dd.stops || []).length, 0), 0);
     if (!trimmed) {
       setText(statusEl, allCities.length > 1
-        ? `Searching ${plural(totalStops, 'stop')} across ${plural(allCities.length, 'city')}.`
-        : `Searching ${plural(totalStops, 'stop')}.`);
+        ? `${plural(totalStops, 'stop')} across ${plural(allCities.length, 'city')}.`
+        : `${plural(totalStops, 'stop')} in this city.`);
       fill(listEl);
       return;
     }
@@ -566,7 +572,7 @@ export function viewSearchModal() {
     const shown = matches.slice(0, 40);
     setText(statusEl, matches.length > shown.length
       ? `Showing top ${shown.length} of ${matches.length} matches`
-      : plural(matches.length, 'match').replace('matchs', 'matches'));
+      : (matches.length === 1 ? '1 match' : `${matches.length} matches`));
 
     fill(listEl, ...shown.map((item) =>
       h('li', {},

@@ -343,7 +343,7 @@ export function parseStructuredPlaceDetails(stop, cityName) {
       } else if ((m = line.match(/^(?:Cost|Tax):\s*(.+)$/i))) {
         const val = m[1].trim();
         result.facts.push({
-          label: /^Tax:/i.test(line) ? 'NYC Tax Rule' : 'Cost / Fee',
+          label: /^Tax:/i.test(line) ? 'Tax rule' : 'Cost',
           value: val,
           tone: /\bFREE\b|0%\s*tax/i.test(val) ? 'good' : '',
         });
@@ -542,15 +542,6 @@ export function humanizeMins(mins) {
   const rem = mins % 60;
   return rem ? `${hr}h ${rem}m` : `${hr}h`;
 }
-
-// Each day gets its own colour mood, drawn from the brand palette.
-export const HERO_MOODS = [
-  ['#2E5BFF', '#F5A524', '#14B8A6'],
-  ['#7C5CFF', '#FF7A59', '#2E5BFF'],
-  ['#0EA5E9', '#F5A524', '#E5487D'],
-  ['#14B8A6', '#2E5BFF', '#F5A524'],
-  ['#E5487D', '#7C5CFF', '#0EA5E9'],
-];
 
 export function firstPhotoOfDay(stops, cityName) {
   for (const s of stops) {

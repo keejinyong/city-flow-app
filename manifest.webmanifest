@@ -1,13 +1,13 @@
 {
   "name": "City Flow",
   "short_name": "City Flow",
-  "description": "Responsive Wanderlog-style day-by-day travel itinerary viewer with interactive route map and two-way Google Sheets sync.",
+  "description": "Day-by-day city itinerary and route map built for walking around on your phone.",
   "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#F8FAFC",
-  "theme_color": "#0F172A",
+  "background_color": "#F5F5F7",
+  "theme_color": "#F5F5F7",
   "orientation": "any",
   "icons": [
     {

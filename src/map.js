@@ -6,7 +6,7 @@ import {
 } from './store.js';
 import {
   buildGoogleDirectionsUrl, placeUrl, cleanQuickTip, detailsFor,
-  dayParts, tagIcon, tierClass, timeParts, hopMode, ratingValue,
+  dayParts, tagIcon, tagTone, tierClass, timeParts, hopMode, ratingValue, plural,
 } from './format.js';
 import { stopSignature } from './timeline.js';
 
@@ -61,10 +61,16 @@ export function fitMapToBounds() {
   const container = $('map');
   if (!container || container.offsetWidth === 0 || container.offsetHeight === 0) return;
   const wide = S.wide.peek();
-  const pad = wide ? { paddingTopLeft: [48, 72], paddingBottomRight: [48, 120] } : { paddingTopLeft: [36, 72], paddingBottomRight: [36, 210] };
+  const pad = wide ? { paddingTopLeft: [48, 76], paddingBottomRight: [48, 120] } : { paddingTopLeft: [36, 76], paddingBottomRight: [36, 210] };
   if (mapState.coords.length === 1) m.setView(mapState.coords[0], 15);
   else m.fitBounds(mapState.coords, Object.assign({ maxZoom: 15 }, pad));
   mapState.fittedId = mapState.viewId;
+}
+
+export function zoomMap(delta) {
+  const m = mapState.map;
+  if (!m) return;
+  m.setZoom(m.getZoom() + delta);
 }
 
 function pinIcon(num, tc) {
@@ -75,13 +81,14 @@ function pinIcon(num, tc) {
 export function viewMap() {
   const mapEl = $('map');
   const fallback = $('map-fallback');
+  const unmappedEl = $('map-unmapped');
 
   // Create the Leaflet map the first time its pane is on screen.
   effect(() => {
     const visible = S.wide() || S.tab() === 'map';
     if (!visible) return;
     if (typeof window.L === 'undefined') {
-      setText(fallback, 'The map library could not load. Apple and Google Maps buttons still work.');
+      setText(fallback, 'Map tiles could not load. Apple and Google Maps links still work.');
       setHidden(fallback, false);
       return;
     }
@@ -95,7 +102,6 @@ export function viewMap() {
           : [35.6812, 139.7671];
         const m = window.L.map(mapEl, { zoomControl: false, attributionControl: false }).setView(initCenter, 12);
         window.L.control.attribution({ position: 'bottomright', prefix: false }).addTo(m);
-        if (S.wide.peek()) window.L.control.zoom({ position: 'bottomright' }).addTo(m);
         mapState.map = m;
         mapState.routes = window.L.layerGroup().addTo(m);
         mapState.markers = window.L.layerGroup().addTo(m);
@@ -123,12 +129,18 @@ export function viewMap() {
     mapState.coords = [];
     setText($('map-title'), d ? `${dayParts(d.label, activeDayIdx.peek()).subtitle || dayParts(d.label, 0).shortLabel}` : 'Route');
     if (!c || !d) {
-      setText(fallback, 'No itinerary loaded yet.');
+      setText(fallback, 'No trip loaded yet.');
       setHidden(fallback, false);
+      setHidden(unmappedEl, true);
       S.markersVersion.update((v) => v + 1);
       return;
     }
     const mapped = shown.filter(hasCoords);
+    const missingCount = shown.length - mapped.length;
+    if (unmappedEl) {
+      setText(unmappedEl, missingCount > 0 && mapped.length > 0 ? `${plural(missingCount, 'stop')} without pin` : '');
+      setHidden(unmappedEl, !(missingCount > 0 && mapped.length > 0));
+    }
     mapped.forEach((stop) => {
       const key = stopKey(c.name, d.label, stop);
       const idx = all.indexOf(stop);
@@ -158,7 +170,7 @@ export function viewMap() {
         lineJoin: 'round',
       }).addTo(mapState.routes);
     }
-    setText(fallback, 'No stops with a map location on this day yet.');
+    setText(fallback, 'None of today’s stops have map pins yet.');
     setHidden(fallback, mapped.length > 0);
     mapState.viewId = `${c.name}|${d.label}|${filter}`;
     if (mapState.fittedId !== mapState.viewId && m) {
@@ -182,8 +194,7 @@ export function viewMap() {
     });
   });
 
-  // Explicit focus requests pan and zoom; carousel swipes just pan. Each
-  // request is handled once, so rebuilding pins later never re-pans.
+  // Explicit focus requests pan and zoom; carousel swipes just pan.
   let handledFocus = 0;
   effect(() => {
     const f = S.mapFocus();
@@ -198,7 +209,7 @@ export function viewMap() {
       const target = [entry.stop.lat, entry.stop.lng];
       const zoom = f.zoom ? Math.max(m.getZoom(), 15) : m.getZoom();
       if (S.reducedMotion.peek()) m.setView(target, zoom);
-      else m.flyTo(target, zoom, { duration: 0.6 });
+      else m.flyTo(target, zoom, { duration: 0.55 });
     });
   });
 }
@@ -236,27 +247,33 @@ export function viewMapCards() {
       (stop, key) => {
         const node = h('article', { class: 'map-card', dataset: { key } });
         node.addEventListener('click', (e) => {
-          if (e.target.closest('a')) return;
-          hooks.actions.openStop(key);
+          if (e.target.closest('a, button')) return;
+          batch(() => {
+            hooks.actions.selectStop(key, 'carousel');
+            S.mapFocus.set({ key, zoom: true, n: (ui.focusSeq += 1) });
+          });
         });
         return { node, sig: '' };
       },
       (rec, stop) => {
         const idx = all.indexOf(stop);
+        const key = stopKey(c.name, d.label, stop);
         const sig = `${stopSignature(stop)}|${idx}`;
         if (sig === rec.sig) return;
         rec.sig = sig;
         const mini = stopCardMini(stop, c.name);
         rec.node.className = `map-card tier-${tierClass(stop.tier)}`;
         fill(rec.node,
-          h('div', { class: 'map-card-media' + (mini.photo ? '' : ' is-empty') },
+          h('div', { class: `map-card-media tone-${tagTone(stop.tag)}` + (mini.photo ? '' : ' is-empty') },
             mini.photo ? h('img', { src: mini.photo.url, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) : icon(tagIcon(stop.tag)),
             h('span', { class: 'map-card-num' }, String(idx + 1))),
           h('div', { class: 'map-card-text' },
             h('span', { class: 'map-card-time' }, mini.t.start, mini.t.end ? `–${mini.t.end}` : '', mini.rating ? h('span', { class: 'map-card-rating' }, icon('star'), mini.rating.toFixed(1)) : null),
             h('strong', { class: 'map-card-name' }, stop.name),
             mini.tip ? h('span', { class: 'map-card-tip' }, mini.tip) : null),
-          externalLink('map-card-go', buildGoogleDirectionsUrl(null, stop, c.name, ''), [icon('directions')]));
+          h('div', { class: 'map-card-actions' },
+            h('button', { class: 'map-card-open', type: 'button', 'aria-label': `Open ${stop.name} details`, onClick: () => hooks.actions.openStop(key) }, 'Details'),
+            externalLink('map-card-go', buildGoogleDirectionsUrl(null, stop, c.name, ''), [icon('directions')])));
         rec.node.querySelector('.map-card-go').setAttribute('aria-label', `Directions to ${stop.name}`);
       }
     );
@@ -327,7 +344,7 @@ export function viewDock() {
     const num = dayStops().indexOf(stop) + 1;
     dock.className = `selected-dock tier-${tierClass(stop.tier)}`;
     fill(dock,
-      h('div', { class: 'dock-media' + (mini.photo ? '' : ' is-empty') },
+      h('div', { class: `dock-media tone-${tagTone(stop.tag)}` + (mini.photo ? '' : ' is-empty') },
         mini.photo ? h('img', { src: mini.photo.url, alt: '', referrerpolicy: 'no-referrer' }) : icon(tagIcon(stop.tag)),
         h('span', { class: 'map-card-num' }, String(num))),
       h('div', { class: 'dock-text' },

@@ -162,23 +162,35 @@ export function wirePhotoLightbox() {
   };
 
   if (closeBtn) closeBtn.addEventListener('click', close);
-  dlg.addEventListener('click', (e) => {
-    if (e.target === dlg) close();
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const outside = (e) => {
+      const r = dlg.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    dlg.addEventListener('pointerdown', (e) => {
+      pressedOutside = outside(e) || e.target === dlg;
+    });
+    dlg.addEventListener('pointerup', (e) => {
+      if (pressedOutside && (outside(e) || e.target === dlg)) close();
+    });
+  }
+  const step = (delta) => {
+    if (!lightboxState.photos.length) return;
+    lightboxState.index = (lightboxState.index + delta + lightboxState.photos.length) % lightboxState.photos.length;
+    renderLightboxSlide();
+  };
+  if (prevBtn) prevBtn.addEventListener('click', () => step(-1));
+  if (nextBtn) nextBtn.addEventListener('click', () => step(1));
+  dlg.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      step(-1);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      step(1);
+    }
   });
-  if (prevBtn) {
-    prevBtn.addEventListener('click', () => {
-      if (!lightboxState.photos.length) return;
-      lightboxState.index = (lightboxState.index - 1 + lightboxState.photos.length) % lightboxState.photos.length;
-      renderLightboxSlide();
-    });
-  }
-  if (nextBtn) {
-    nextBtn.addEventListener('click', () => {
-      if (!lightboxState.photos.length) return;
-      lightboxState.index = (lightboxState.index + 1) % lightboxState.photos.length;
-      renderLightboxSlide();
-    });
-  }
 }
 
 export function buildPhotoGallery(photos, stopName) {
