@@ -61,7 +61,8 @@ export function fitMapToBounds() {
   const container = $('map');
   if (!container || container.offsetWidth === 0 || container.offsetHeight === 0) return;
   const wide = S.wide.peek();
-  const pad = wide ? { paddingTopLeft: [48, 76], paddingBottomRight: [48, 120] } : { paddingTopLeft: [36, 76], paddingBottomRight: [36, 210] };
+  const leftPad = wide && S.detailKey.peek() ? 430 : (wide ? 48 : 36);
+  const pad = wide ? { paddingTopLeft: [leftPad, 76], paddingBottomRight: [48, 96] } : { paddingTopLeft: [36, 76], paddingBottomRight: [36, 210] };
   if (mapState.coords.length === 1) m.setView(mapState.coords[0], 15);
   else m.fitBounds(mapState.coords, Object.assign({ maxZoom: 15 }, pad));
   mapState.fittedId = mapState.viewId;
@@ -151,7 +152,10 @@ export function viewMap() {
         title: stop.name,
         riseOnHover: true,
       });
-      marker.on('click', () => hooks.actions.selectStop(key, 'map'));
+      marker.on('click', () => {
+        hooks.actions.selectStop(key, 'map');
+        if (S.wide.peek() && S.detailKey.peek()) S.detailKey.set(key);
+      });
       marker.addTo(mapState.markers);
       mapState.byKey.set(key, { marker, stop, num });
       mapState.coords.push([stop.lat, stop.lng]);
@@ -206,8 +210,14 @@ export function viewMap() {
     requestAnimationFrame(() => {
       const m = mapState.map;
       m.invalidateSize();
-      const target = [entry.stop.lat, entry.stop.lng];
       const zoom = f.zoom ? Math.max(m.getZoom(), 15) : m.getZoom();
+      let target = [entry.stop.lat, entry.stop.lng];
+      if (S.wide.peek() && S.detailKey.peek()) {
+        const pt = m.project(target, zoom);
+        pt.x -= 200;
+        const shifted = m.unproject(pt, zoom);
+        target = [shifted.lat, shifted.lng];
+      }
       if (S.reducedMotion.peek()) m.setView(target, zoom);
       else m.flyTo(target, zoom, { duration: 0.55 });
     });
@@ -334,7 +344,8 @@ export function viewDock() {
     const d = day();
     const shown = shownStops();
     const sel = S.selectedKey();
-    if (!c || !d || !shown.length) {
+    const detailOpen = Boolean(S.detailKey());
+    if (!c || !d || !shown.length || detailOpen) {
       setHidden(dock, true);
       return;
     }

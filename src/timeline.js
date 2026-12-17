@@ -60,7 +60,7 @@ export function viewTheme() {
     const root = document.documentElement;
     setAttr(root, 'data-theme', dark ? 'dark' : 'light');
     setAttr($('color-scheme-meta'), 'content', choice === 'light' || choice === 'dark' ? choice : 'light dark');
-    setAttr($('theme-color-meta'), 'content', dark ? '#090A0D' : '#F5F5F7');
+    setAttr($('theme-color-meta'), 'content', dark ? '#0E0E0D' : '#F6F4EF');
     try {
       if (choice === 'auto') localStorage.removeItem(THEME_KEY);
       else localStorage.setItem(THEME_KEY, choice);
@@ -494,34 +494,65 @@ export function stopSignature(stop) {
   return [stop.row, stop.done ? 1 : 0, stop.name, stop.time, stop.tier, stop.tag, stop.quickTip, stop.fullNotes, stop.lat, stop.lng, stop.transitNext, stop.mapsUrl, stop.appleMapsUrl].join('\u0001');
 }
 
-function buildStopBody(p) {
-  const { stop, cityName, prevStop, canReorder, dayCount } = p;
+function buildStopDetailContent(p) {
+  const { stop, cityName, prevStop, num, liveState } = p;
   const details = detailsFor(stop, cityName);
+  const tc = tierClass(stop.tier);
+  const t = timeParts(stop.time);
   const parts = [];
-
-  const appleHref = safeHttpsUrl(stop.appleMapsUrl) || buildAppleMapsUrl(stop.name, cityName, stop.lat, stop.lng);
-  const tile = (cls, href, ic, label) => externalLink(`qa${cls}`, href, [h('span', { class: 'qa-icon' }, icon(ic)), h('span', { class: 'qa-label' }, label)]);
-  parts.push(h('div', { class: 'quick-actions' },
-    tile(' qa-primary', buildGoogleDirectionsUrl(null, stop, cityName, ''), 'directions', 'Directions'),
-    tile('', placeUrl(stop, cityName), 'pin', 'Google'),
-    tile('', appleHref, 'nav', 'Apple'),
-    hasCoords(stop)
-      ? h('button', { class: 'qa', type: 'button', onClick: () => hooks.actions.focusStop(stop) }, h('span', { class: 'qa-icon' }, icon('map')), h('span', { class: 'qa-label' }, 'On map'))
-      : h('button', { class: 'qa', type: 'button', onClick: () => hooks.openStopModal(city.peek(), day.peek(), stop) }, h('span', { class: 'qa-icon' }, icon('pencil')), h('span', { class: 'qa-label' }, 'Edit'))));
 
   if (details.photos.length) {
     const gallery = buildPhotoGallery(details.photos, stop.name);
     if (gallery) parts.push(gallery);
   }
 
-  if (details.google) {
-    const val = ratingValue(details.google.ratingText);
-    parts.push(h('div', { class: 'rating-row' },
-      val ? starsMeter(val) : null,
-      h('strong', { class: 'rating-value' }, val ? val.toFixed(1) : details.google.ratingText),
-      details.google.countText ? h('span', { class: 'rating-count' }, `${details.google.countText} on Google`) : h('span', { class: 'rating-count' }, 'Google'),
-      details.google.extra ? h('span', { class: 'rating-extra' }, icon('shield'), details.google.extra) : null));
-  }
+  // Editorial header block inside sheet/inspector
+  const eyebrowParts = [
+    h('span', { class: 'detail-stop-num' }, String(num).padStart(2, '0')),
+    t.start ? h('span', { class: 'detail-time' }, t.end ? `${t.start}–${t.end}` : t.start) : null,
+    stop.tag ? h('span', { class: `detail-tag tone-${tagTone(stop.tag)}` }, stop.tag) : null,
+    tc === 'must' ? h('span', { class: 'detail-flag must' }, 'Must-see') : null,
+    tc === 'cutoff' ? h('span', { class: 'detail-flag cutoff' }, 'Cutoff') : null,
+    liveState === 'now' ? h('span', { class: 'detail-flag live' }, 'Now') : liveState === 'next' ? h('span', { class: 'detail-flag live' }, 'Up next') : null,
+  ].filter(Boolean);
+
+  const cleanedTip = cleanQuickTip(stop.quickTip);
+  parts.push(h('header', { class: 'detail-head' },
+    h('div', { class: 'detail-eyebrow' }, ...eyebrowParts),
+    h('h2', { class: 'detail-title', id: 'detail-title' }, stop.name),
+    details.google ? (() => {
+      const val = ratingValue(details.google.ratingText);
+      return h('div', { class: 'rating-row' },
+        val ? starsMeter(val) : null,
+        h('strong', { class: 'rating-value' }, val ? val.toFixed(1) : details.google.ratingText),
+        details.google.countText ? h('span', { class: 'rating-count' }, `${details.google.countText} on Google`) : h('span', { class: 'rating-count' }, 'Google'),
+        details.google.extra ? h('span', { class: 'rating-extra' }, icon('shield'), details.google.extra) : null);
+    })() : null,
+    cleanedTip ? h('p', { class: 'detail-lead' }, cleanedTip) : null));
+
+  // Hick's Law action bar: ONE primary CTA + quiet secondary links (no duplicate Done controls)
+  const appleHref = safeHttpsUrl(stop.appleMapsUrl) || buildAppleMapsUrl(stop.name, cityName, stop.lat, stop.lng);
+  parts.push(h('div', { class: 'detail-actions' },
+    externalLink('btn btn-primary detail-cta', buildGoogleDirectionsUrl(null, stop, cityName, ''), [icon('directions'), h('span', {}, 'Get directions')]),
+    h('div', { class: 'detail-utils' },
+      externalLink('detail-util-btn', placeUrl(stop, cityName), [icon('pin'), h('span', {}, 'Google')]),
+      externalLink('detail-util-btn', appleHref, [icon('nav'), h('span', {}, 'Apple')]),
+      hasCoords(stop)
+        ? h('button', {
+          class: 'detail-util-btn',
+          type: 'button',
+          onClick: () => {
+            if (!S.wide.peek()) hooks.actions.closeDetail();
+            hooks.actions.focusStop(stop);
+          },
+        }, icon('map'), h('span', {}, 'On map'))
+        : null,
+      h('button', {
+        class: `detail-util-btn${stop.done ? ' is-done' : ''}`,
+        type: 'button',
+        'aria-pressed': String(Boolean(stop.done)),
+        onClick: () => hooks.actions.toggleDone(stop),
+      }, icon('check'), h('span', {}, stop.done ? 'Done' : 'Mark done')))));
 
   if (details.facts.length) {
     parts.push(h('div', { class: 'facts' }, details.facts.map((f) =>
@@ -540,9 +571,9 @@ function buildStopBody(p) {
       h('div', { class: 'leg' },
         h('span', { class: `leg-icon mode-${mode}` }, icon(mode)),
         h('span', { class: 'leg-text' },
-          h('span', { class: 'leg-label' }, prevStop ? `Getting here from ${prevStop.name.split(':')[0]}` : 'Getting here'),
+          h('span', { class: 'leg-label' }, prevStop ? `From ${prevStop.name.split(':')[0]}` : 'Getting here'),
           h('span', { class: 'leg-value' }, details.gettingHere)),
-        dir ? externalLink('leg-route', dir, [icon('directions'), 'Directions']) : null)));
+        dir ? externalLink('leg-route', dir, [icon('directions'), 'Route']) : null)));
   }
 
   if (details.orderText) {
@@ -553,7 +584,7 @@ function buildStopBody(p) {
 
   if (details.communityText) {
     parts.push(h('figure', { class: 'quote-block' },
-      h('blockquote', { class: 'note-copy' }, details.communityText),
+      h('blockquote', { class: 'quote-copy' }, details.communityText),
       h('figcaption', {}, 'What people say')));
   }
 
@@ -575,20 +606,12 @@ function buildStopBody(p) {
 
   if (details.logistics) parts.push(h('p', { class: 'logistics-copy' }, details.logistics));
 
-  parts.push(buildAlternatives(p, details));
-  parts.push(h('div', { class: 'card-foot' },
-    h('div', { class: 'card-foot-actions' },
-      h('button', {
-        class: `text-btn${stop.done ? ' is-done' : ''}`,
-        type: 'button',
-        onClick: () => hooks.actions.toggleDone(stop),
-      }, icon('check'), stop.done ? 'Done' : 'Mark done'),
-      h('button', { class: 'text-btn', type: 'button', onClick: () => hooks.openStopModal(city.peek(), day.peek(), stop) }, icon('pencil'), 'Edit')),
-    canReorder && dayCount > 1
-      ? h('span', { class: 'foot-hint' }, icon('grip'), 'Hold handle to reorder')
-      : dayCount > 1
-        ? h('span', { class: 'foot-hint' }, 'Show all stops to reorder')
-        : null));
+  const altsEl = buildAlternatives(p, details);
+  if (altsEl) parts.push(altsEl);
+
+  parts.push(h('footer', { class: 'detail-foot' },
+    h('button', { class: 'text-btn', type: 'button', onClick: () => hooks.openAltSearch(stop) }, icon('plus'), 'Add backup'),
+    h('button', { class: 'text-btn', type: 'button', onClick: () => hooks.openStopModal(city.peek(), day.peek(), stop) }, icon('pencil'), 'Edit stop')));
 
   return parts;
 }
@@ -609,14 +632,9 @@ export function slotContext(p) {
 function buildAlternatives(p, details) {
   const { stop, cityName } = p;
   const alts = details.alternatives;
+  if (!alts.length) return null;
   const t = timeParts(stop.time);
   const slot = /\d/.test(t.start) ? t.start : 'this slot';
-  if (!alts.length) {
-    return h('button', { class: 'alts-empty', type: 'button', onClick: () => hooks.openAltSearch(stop) },
-      h('span', { class: 'alts-empty-icon' }, icon('swap')),
-      h('span', { class: 'alts-empty-text' }, h('strong', {}, 'Add a backup'), h('span', {}, `Keep a spare spot for ${slot} if plans shift`)),
-      icon('plus', 'alts-empty-plus'));
-  }
   const ctx = slotContext(p);
   const here = CityAlternatives.fromStop(stop);
   here.hours = details.facts.filter((f) => /hour|cutoff/i.test(f.label)).map((f) => f.value).join('; ');
@@ -664,17 +682,17 @@ function buildAltRow(r, stop, cityName) {
 }
 
 function createStopRow(item, key, index) {
-  const rec = { props: item, headSig: '', bodySig: '' };
-  const nodeBtn = h('button', { class: 'tl-node', type: 'button', title: 'Show on map', onClick: (e) => {
-    e.stopPropagation();
-    hooks.actions.focusStop(rec.props.stop);
-  } });
-  const timeCol = h('div', { class: 'tl-time' });
-  const eyebrow = h('div', { class: 'stop-eyebrow' });
+  const rec = { props: item, headSig: '' };
+  const numSpan = h('span', { class: 'stop-num' });
+  const timeSpan = h('span', { class: 'stop-time' });
+  const catSpan = h('span', { class: 'stop-cat' });
+  const flagSpan = h('span', { class: 'stop-flag' });
+  const liveSpan = h('span', { class: 'live-badge' });
+  const kicker = h('div', { class: 'stop-kicker' }, numSpan, timeSpan, catSpan, flagSpan, liveSpan);
   const name = h('h3', { class: 'stop-name' });
   const tip = h('p', { class: 'stop-tip' });
   const meta = h('div', { class: 'stop-meta' });
-  const thumb = h('div', { class: 'stop-thumb' });
+  const thumb = h('div', { class: 'stop-thumb is-empty' });
   const checkBtn = h('button', {
     class: 'stop-check',
     type: 'button',
@@ -698,18 +716,14 @@ function createStopRow(item, key, index) {
     hooks.actions.reorderStop(pr.stop, pr.dayIdx + (e.key === 'ArrowUp' ? -1 : 1));
     requestAnimationFrame(() => handle.focus());
   });
-  // Native <button> toggle keeps interactive siblings (check, reorder) outside it (WCAG 4.1.2)
-  const headToggle = h('button', { class: 'stop-head-toggle', type: 'button', 'aria-expanded': 'false', onClick: () => hooks.actions.toggleStop(key) },
-    h('div', { class: 'stop-head-text' }, eyebrow, name, tip, meta),
+  // Full-width editorial card: native button opens the detail sheet/inspector; siblings stay accessible (WCAG 4.1.2)
+  const headToggle = h('button', { class: 'stop-main', type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', onClick: () => hooks.actions.openDetail(key) },
+    h('div', { class: 'stop-copy' }, kicker, name, tip, meta),
     thumb);
-  const head = h('div', { class: 'stop-head' },
-    headToggle,
-    h('div', { class: 'stop-side' }, checkBtn, icon('chevron-down', 'stop-chevron'), handle));
-  const body = h('div', { class: 'stop-body' });
-  const bodyWrap = h('div', { class: 'stop-body-wrap' }, body);
-  const card = h('article', { class: 'stop-card' }, head, bodyWrap);
-  const node = h('li', { class: 'tl-item', dataset: { key } }, timeCol, h('div', { class: 'tl-rail' }, nodeBtn), card);
-  Object.assign(rec, { node, nodeBtn, timeCol, eyebrow, name, tip, meta, thumb, head: headToggle, body, card, checkBtn, handle });
+  const side = h('div', { class: 'stop-side' }, checkBtn, handle);
+  const card = h('article', { class: 'stop-card' }, headToggle, side);
+  const node = h('li', { class: 'tl-item', dataset: { key } }, card);
+  Object.assign(rec, { node, numSpan, timeSpan, catSpan, flagSpan, liveSpan, name, tip, meta, thumb, head: headToggle, card, checkBtn, handle });
   markEntering(node, index);
   return rec;
 }
@@ -721,34 +735,36 @@ function updateStopRow(rec, p) {
   const sig = `${stopSignature(stop)}|${num}|${cityName}`;
   if (sig !== rec.headSig) {
     rec.headSig = sig;
-    rec.bodySig = '';
     const t = timeParts(stop.time);
-    fill(rec.timeCol,
-      h('span', { class: 'stop-time' }, t.start),
-      t.end ? h('span', { class: 'stop-time-end' }, t.end) : null);
-    const eyebrowParts = [];
-    if (t.extra) eyebrowParts.push(h('span', { class: 'stop-time-note' }, t.extra));
-    if (tc === 'must') eyebrowParts.push(h('span', { class: 'tier-badge must' }, icon('star'), 'Must'));
-    if (tc === 'cutoff') eyebrowParts.push(h('span', { class: 'tier-badge cutoff' }, icon('alert'), 'Cutoff'));
-    eyebrowParts.push(h('span', { class: 'live-badge' }));
-    fill(rec.eyebrow, ...eyebrowParts);
+    setText(rec.numSpan, String(num).padStart(2, '0'));
+    const timeText = t.start ? (t.end ? `${t.start}–${t.end}` : t.start) : '';
+    setText(rec.timeSpan, timeText);
+    setHidden(rec.timeSpan, !timeText);
+    setText(rec.catSpan, stop.tag || '');
+    rec.catSpan.className = `stop-cat${stop.tag ? ` tone-${tagTone(stop.tag)}` : ''}`;
+    setHidden(rec.catSpan, !stop.tag);
+    const flagText = tc === 'must' ? 'Must-see' : tc === 'cutoff' ? 'Cutoff' : (t.extra || '');
+    setText(rec.flagSpan, flagText);
+    rec.flagSpan.className = `stop-flag${tc === 'must' ? ' must' : tc === 'cutoff' ? ' cutoff' : ''}`;
+    setHidden(rec.flagSpan, !flagText);
+
     setText(rec.name, stop.name);
     const cleanedTip = cleanQuickTip(stop.quickTip);
     setText(rec.tip, cleanedTip);
     setHidden(rec.tip, !cleanedTip);
+
     const details = detailsFor(stop, cityName);
     const metaParts = [];
-    if (stop.tag) metaParts.push(h('span', { class: `meta-tag tone-${tagTone(stop.tag)}` }, icon(tagIcon(stop.tag)), stop.tag));
     if (details.google) {
       const val = ratingValue(details.google.ratingText);
       metaParts.push(h('span', { class: 'meta-rating' }, icon('star'), val ? val.toFixed(1) : details.google.ratingText,
         details.google.countText ? h('span', { class: 'meta-muted' }, `(${details.google.countText})`) : null));
     }
     if (details.subStops.length) metaParts.push(h('span', { class: 'meta-muted' }, `${details.subStops.length} places`));
-    if (details.alternatives.length) {
-      metaParts.push(h('span', { class: 'meta-muted' }, plural(details.alternatives.length, 'backup')));
-    }
+    if (details.alternatives.length) metaParts.push(h('span', { class: 'meta-muted' }, plural(details.alternatives.length, 'backup')));
     fill(rec.meta, ...metaParts);
+    setHidden(rec.meta, !metaParts.length);
+
     const photo = details.photos[0];
     fill(rec.thumb);
     if (photo && photo.url) {
@@ -759,47 +775,38 @@ function updateStopRow(rec, p) {
     } else {
       rec.thumb.classList.add('is-empty');
     }
-    setText(rec.nodeBtn, String(num));
-    rec.nodeBtn.setAttribute('aria-label', `Stop ${num}: show ${stop.name} on map`);
     rec.checkBtn.setAttribute('aria-pressed', String(Boolean(stop.done)));
     rec.checkBtn.setAttribute('aria-label', stop.done ? `Uncheck ${stop.name}` : `Mark ${stop.name} done`);
     rec.checkBtn.title = stop.done ? 'Checked off (tap to undo)' : 'Mark stop done';
     rec.node.className = `tl-item tier-${tc}`;
   }
-  const liveBadge = rec.eyebrow.querySelector('.live-badge');
-  setText(liveBadge, liveState === 'now' ? 'Now' : liveState === 'next' ? 'Up next' : '');
-  rec.eyebrow.classList.toggle('is-empty', !rec.eyebrow.textContent.trim());
+  const liveLabel = liveState === 'now' ? 'Now' : liveState === 'next' ? 'Up next' : '';
+  setText(rec.liveSpan, liveLabel);
+  setHidden(rec.liveSpan, !liveLabel);
   rec.node.classList.toggle('is-done', Boolean(stop.done));
   rec.node.classList.toggle('is-past', liveState === 'past');
   rec.node.classList.toggle('is-now', liveState === 'now');
   rec.node.classList.toggle('is-next', liveState === 'next');
   rec.node.classList.toggle('is-selected', p.selected);
-  rec.node.classList.toggle('is-expanded', p.expanded);
-  rec.head.setAttribute('aria-expanded', String(p.expanded));
+  rec.node.classList.toggle('is-open', p.isOpen);
+  rec.head.setAttribute('aria-expanded', String(Boolean(p.isOpen)));
   rec.handle.classList.toggle('is-off', !(p.canReorder && p.dayCount > 1));
   rec.handle.disabled = !(p.canReorder && p.dayCount > 1);
-
-  if (p.expanded) {
-    const bsig = [rec.headSig, p.prevStop ? stopSignature(p.prevStop) : '', p.nextStop ? stopSignature(p.nextStop) : '', p.dayLabel, p.canReorder, p.dayCount].join('|');
-    if (bsig !== rec.bodySig) {
-      rec.bodySig = bsig;
-      fill(rec.body, ...buildStopBody(p));
-    }
-  }
 }
 
 function createHopRow(item, key, index) {
+  const iconWrap = h('span', { class: 'hop-icon' });
   const line = h('button', { class: 'hop-line', type: 'button', 'aria-expanded': 'false' });
   const desc = h('p', { class: 'hop-desc' });
   const more = h('div', { class: 'hop-more' }, desc);
-  const node = h('li', { class: 'tl-hop' }, h('span', { class: 'tl-time' }), h('span', { class: 'hop-icon' }), h('div', { class: 'hop-body' }, line, more));
+  const node = h('li', { class: 'tl-hop' }, h('div', { class: 'hop-thread', 'aria-hidden': 'true' }), h('div', { class: 'hop-body' }, line, more));
   line.addEventListener('click', () => {
     if (!node.classList.contains('has-more')) return;
     const open = node.classList.toggle('is-open');
     line.setAttribute('aria-expanded', String(open));
   });
   markEntering(node, index);
-  return { node, line, desc, more, sig: '' };
+  return { node, iconWrap, line, desc, more, sig: '' };
 }
 
 function updateHopRow(rec, item) {
@@ -810,9 +817,9 @@ function updateHopRow(rec, item) {
   const open = rec.node.classList.contains('is-open');
   const dir = buildGoogleDirectionsUrl(item.from, item.to, item.cityName, item.text);
   rec.node.className = `tl-hop mode-${hp.mode}` + (open ? ' is-open' : '') + (hp.desc || dir ? ' has-more' : '');
-  fill(rec.node.children[1], icon(hp.mode));
   const dist = formatDistance(distanceMeters(item.from, item.to));
   fill(rec.line,
+    icon(hp.mode, 'hop-mode-icon'),
     h('span', { class: 'hop-pill' }, hp.duration ? h('strong', {}, hp.duration) : null, h('span', {}, hp.duration ? MODE_WORD[hp.mode] : MODE_TITLE[hp.mode])),
     dist ? h('span', { class: 'hop-dist' }, dist) : null,
     hp.desc || dir ? icon('chevron-down', 'hop-chevron') : null);
@@ -1022,7 +1029,7 @@ export function viewTimeline() {
     const shown = shownStops();
     const filter = activeFilter();
     const selected = S.selectedKey();
-    const expanded = S.expanded();
+    const detail = S.detailKey();
     const L = live();
 
     if (!c || !d) {
@@ -1064,7 +1071,7 @@ export function viewTimeline() {
         cityName: c.name,
         num: dayIdx >= 0 ? dayIdx + 1 : visIdx + 1,
         selected: selected === key,
-        expanded: expanded.has(key),
+        isOpen: detail === key,
         liveState: L ? L.status.get(key) || '' : '',
         prevStop: dayIdx > 0 ? all[dayIdx - 1] : null,
         nextStop: dayIdx >= 0 && dayIdx < all.length - 1 ? all[dayIdx + 1] : null,
@@ -1348,9 +1355,120 @@ export function viewTabs() {
 
 export const MODALS = { stop: 'stop-modal-backdrop', place: 'place-modal-backdrop', connect: 'connect-modal-backdrop', search: 'search-modal-backdrop' };
 
+function syncBackgroundInert() {
+  const modalOpen = Boolean(S.modal.peek());
+  const detailModalMobile = Boolean(S.detailKey.peek()) && !S.wide.peek();
+  const lockBg = modalOpen || detailModalMobile;
+  ['topbar', 'workspace', 'tabbar'].forEach((id) => {
+    const node = $(id);
+    if (!node) return;
+    if (lockBg) node.setAttribute('inert', '');
+    else node.removeAttribute('inert');
+  });
+  const drawer = $('stop-detail-drawer');
+  if (drawer) {
+    const drawerOpen = Boolean(S.detailKey.peek());
+    if (drawerOpen && !modalOpen) drawer.removeAttribute('inert');
+    else drawer.setAttribute('inert', '');
+  }
+  document.body.classList.toggle('has-modal', lockBg);
+}
+
+export function viewStopDetail() {
+  const drawer = $('stop-detail-drawer');
+  const backdrop = $('detail-backdrop');
+  const scroll = $('detail-scroll');
+  const counter = $('detail-counter');
+  const prevBtn = $('detail-prev');
+  const nextBtn = $('detail-next');
+  let lastKey = '';
+  let lastSig = '';
+  let lastFocus = null;
+
+  effect(() => {
+    const key = S.detailKey();
+    const c = city();
+    const d = day();
+    const all = dayStops();
+    const shown = shownStops();
+    const L = live();
+    const wide = S.wide();
+    S.modal();
+
+    const stop = key && c && d ? shown.find((s) => stopKey(c.name, d.label, s) === key) || all.find((s) => stopKey(c.name, d.label, s) === key) : null;
+    const isOpen = Boolean(stop);
+
+    drawer.dataset.open = String(isOpen);
+    backdrop.dataset.open = String(isOpen);
+    drawer.setAttribute('aria-modal', wide ? 'false' : 'true');
+    document.body.classList.toggle('has-detail', isOpen);
+    syncBackgroundInert();
+
+    if (!isOpen) {
+      if (lastKey && !wide && lastFocus && typeof lastFocus.focus === 'function') {
+        try {
+          lastFocus.focus({ preventScroll: true });
+        } catch (_err) {
+          // focus is best effort
+        }
+      }
+      lastKey = '';
+      lastSig = '';
+      lastFocus = null;
+      return undefined;
+    }
+
+    if (!lastKey) lastFocus = untrack(() => document.activeElement);
+    const visIdx = shown.indexOf(stop);
+    const dayIdx = all.indexOf(stop);
+    const num = dayIdx >= 0 ? dayIdx + 1 : (visIdx >= 0 ? visIdx + 1 : 1);
+    const navList = visIdx >= 0 ? shown : all;
+    const navIdx = visIdx >= 0 ? visIdx : dayIdx;
+    setText(counter, `Stop ${navIdx + 1} of ${navList.length}`);
+    prevBtn.disabled = navIdx <= 0;
+    nextBtn.disabled = navIdx < 0 || navIdx >= navList.length - 1;
+
+    const prevStop = dayIdx > 0 ? all[dayIdx - 1] : null;
+    const nextStop = dayIdx >= 0 && dayIdx < all.length - 1 ? all[dayIdx + 1] : null;
+    const liveState = L ? L.status.get(key) || '' : '';
+    const sig = [
+      stopSignature(stop),
+      num,
+      c.name,
+      d.label,
+      liveState,
+      prevStop ? stopSignature(prevStop) : '',
+      nextStop ? stopSignature(nextStop) : '',
+    ].join('|');
+
+    if (sig !== lastSig) {
+      lastSig = sig;
+      fill(scroll, ...buildStopDetailContent({
+        stop,
+        cityName: c.name,
+        prevStop,
+        nextStop,
+        num,
+        liveState,
+        dayLabel: d.label,
+      }));
+    }
+    if (key !== lastKey) {
+      lastKey = key;
+      scroll.scrollTop = 0;
+    }
+
+    const onKey = (e) => {
+      if (S.modal.peek()) return;
+      if (e.key === 'Escape') hooks.actions.closeDetail();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  });
+}
+
 export function viewModals() {
   let lastFocus = null;
-  const bgIds = ['topbar', 'workspace', 'tabbar'];
   effect(() => {
     const open = S.modal();
     Object.keys(MODALS).forEach((name) => {
@@ -1360,13 +1478,7 @@ export function viewModals() {
       if (on) el.removeAttribute('inert');
       else el.setAttribute('inert', '');
     });
-    bgIds.forEach((id) => {
-      const node = $(id);
-      if (!node) return;
-      if (open) node.setAttribute('inert', '');
-      else node.removeAttribute('inert');
-    });
-    document.body.classList.toggle('has-modal', Boolean(open));
+    syncBackgroundInert();
     if (open) {
       lastFocus = untrack(() => document.activeElement);
       const onKey = (e) => {

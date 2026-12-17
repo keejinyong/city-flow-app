@@ -93,6 +93,7 @@ export const S = {
   dayIdx: signal(0),
   filter: signal('All'),
   selectedKey: signal(null),
+  detailKey: signal(null),
   expanded: signal(new Set(), { equals: false }),
   sync: signal({ status: 'demo', label: 'Demo' }, {
     equals: (a, b) => a.status === b.status && a.label === b.label,
@@ -322,6 +323,7 @@ export function rekeyStop(oldKey, newKey) {
     S.expanded.set(next);
   }
   if (S.selectedKey.peek() === oldKey) S.selectedKey.set(newKey);
+  if (S.detailKey.peek() === oldKey) S.detailKey.set(newKey);
 }
 
 
@@ -345,6 +347,7 @@ export function resetSelection() {
   S.dayIdx.set(0);
   S.filter.set('All');
   S.selectedKey.set(null);
+  S.detailKey.set(null);
   S.expanded.set(new Set());
   ui.cityPickedByUser = false;
   ui.selectedCityName = '';

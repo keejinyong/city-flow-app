@@ -4,7 +4,7 @@ import { makeDemoPayload, saveDemoPayload, loadDemoPayload } from './demo.js';
 import {
   CACHE_KEY, BUNDLE_LOCAL_STORAGE, BUNDLE_DONE_STORAGE, ALT_OPS_STORAGE,
   COMPACT_HEADER_AFTER_PX, S, ui, hooks, batch, minuteNow,
-  cities, activeCityIdx, activeDayIdx, city, day, mode, live, cityGroups, tripDateContext,
+  cities, activeCityIdx, activeDayIdx, city, day, dayStops, shownStops, mode, live, cityGroups, tripDateContext,
   keyFor, stopKey, hasCoords,
   sortStopsChronologically, pickDefaultDayIndex, setPayloadWithSchedule,
   showToast, setSyncIndicator, rekeyStop, resetSelection, syncTopbarHeightVar,
@@ -21,7 +21,7 @@ import {
 } from './sync.js';
 import {
   MODALS, viewTheme, viewTopbar, viewSync, viewDayStrip, viewHero, viewAlert,
-  viewFilters, viewTimeline, viewInfo, viewTabs, viewModals, viewToast,
+  viewFilters, viewTimeline, viewStopDetail, viewInfo, viewTabs, viewModals, viewToast,
 } from './timeline.js';
 import { mapState, fitMapToBounds, zoomMap, viewMap, viewMapCards, viewDock } from './map.js';
 import {
@@ -44,6 +44,7 @@ const actions = {
       S.dayIdx.set(hasExplicitDay ? explicitDayIdx : pickDefaultDayIndex(target, S.now.peek(), tripDateContext.peek()));
       S.filter.set('All');
       S.selectedKey.set(null);
+      S.detailKey.set(null);
       S.expanded.set(new Set());
       S.cityMenuOpen.set(false);
     });
@@ -57,6 +58,7 @@ const actions = {
       S.dayIdx.set(idx);
       S.filter.set('All');
       S.selectedKey.set(null);
+      S.detailKey.set(null);
     });
     document.body.classList.remove('header-compact');
     if (S.tab.peek() === 'plan' || S.wide.peek()) {
@@ -78,6 +80,7 @@ const actions = {
       S.dayIdx.set(def.dayIdx);
       S.filter.set('All');
       S.selectedKey.set(null);
+      S.detailKey.set(null);
       S.cityMenuOpen.set(false);
       S.tab.set('plan');
     });
@@ -112,11 +115,11 @@ const actions = {
       S.modal.set(null);
       S.tab.set('plan');
       if (key) {
-        const next = new Set(S.expanded.peek());
-        next.add(key);
-        S.expanded.set(next);
         ui.selectSource = 'search';
         S.selectedKey.set(key);
+        S.detailKey.set(key);
+      } else {
+        S.detailKey.set(null);
       }
     });
     document.body.classList.remove('header-compact');
@@ -158,18 +161,44 @@ const actions = {
   setFilter(f) {
     S.filter.set(f);
   },
-  toggleStop(key) {
-    const next = new Set(S.expanded.peek());
-    const opening = !next.has(key);
-    if (opening) next.add(key);
-    else next.delete(key);
+  openDetail(key) {
+    if (!key) return;
+    const closing = S.wide.peek() && S.detailKey.peek() === key;
     batch(() => {
-      S.expanded.set(next);
-      if (opening) {
+      if (closing) {
+        S.detailKey.set(null);
+      } else {
         ui.selectSource = 'list';
         S.selectedKey.set(key);
+        S.detailKey.set(key);
+        S.mapFocus.set({ key, zoom: false, n: (ui.focusSeq += 1) });
       }
     });
+  },
+  closeDetail() {
+    S.detailKey.set(null);
+  },
+  stepDetail(delta) {
+    const c = city.peek();
+    const d = day.peek();
+    const cur = S.detailKey.peek();
+    if (!c || !d || !cur) return;
+    const shown = shownStops.peek();
+    const all = dayStops.peek();
+    const list = shown.some((s) => stopKey(c.name, d.label, s) === cur) ? shown : all;
+    const idx = list.findIndex((s) => stopKey(c.name, d.label, s) === cur);
+    const nextStop = list[idx + delta];
+    if (!nextStop) return;
+    const nextKey = stopKey(c.name, d.label, nextStop);
+    batch(() => {
+      ui.selectSource = 'details';
+      S.selectedKey.set(nextKey);
+      S.detailKey.set(nextKey);
+      S.mapFocus.set({ key: nextKey, zoom: false, n: (ui.focusSeq += 1) });
+    });
+  },
+  toggleStop(key) {
+    actions.openDetail(key);
   },
   selectStop(key, source) {
     ui.selectSource = source || '';
@@ -277,22 +306,17 @@ const actions = {
       .catch(() => {});
   },
   openStop(key) {
-    const next = new Set(S.expanded.peek());
-    next.add(key);
     batch(() => {
       ui.selectSource = 'details';
-      S.expanded.set(next);
       S.selectedKey.set(key);
-      S.tab.set('plan');
-    });
-    requestAnimationFrame(() => {
-      const node = document.querySelector(`.tl-item[data-key="${CSS.escape(key)}"]`);
-      if (node) node.scrollIntoView({ behavior: S.reducedMotion.peek() ? 'auto' : 'smooth', block: 'center' });
+      S.detailKey.set(key);
+      S.mapFocus.set({ key, zoom: false, n: (ui.focusSeq += 1) });
     });
   },
   setTab(tab) {
     batch(() => {
       S.tab.set(tab);
+      if (tab === 'info') S.detailKey.set(null);
       // Opening the map on a live day with nothing picked: start on the
       // stop you are at (or heading to), not stop 1.
       if (tab === 'map' && !S.selectedKey.peek()) {
@@ -326,7 +350,7 @@ hooks.openPlaceModal = openPlaceModal;
 hooks.openAltSearch = openAltSearch;
 hooks.openSearchModal = openSearchModal;
 
-function wireSheetSwipe(el, onDismiss) {
+function wireSheetSwipe(el, onDismiss, scrollEl) {
   if (!el) return;
   let startY = 0;
   let dy = 0;
@@ -335,8 +359,9 @@ function wireSheetSwipe(el, onDismiss) {
 
   el.addEventListener('touchstart', (e) => {
     if (e.touches.length !== 1 || S.wide.peek()) return;
-    const onHandle = Boolean(e.target.closest('.sheet-grabber, .sheet-header, .city-menu-grabber, .city-menu-head'));
-    if (!onHandle && el.scrollTop > 0) return;
+    const onHandle = Boolean(e.target.closest('.sheet-grabber, .sheet-header, .city-menu-grabber, .city-menu-head, .detail-grabber, .detail-bar'));
+    const scroller = scrollEl || el;
+    if (!onHandle && scroller.scrollTop > 0) return;
     active = true;
     startY = e.touches[0].clientY;
     dy = 0;
@@ -393,6 +418,16 @@ function wireEvents() {
     cityBackdrop.addEventListener('click', () => S.cityMenuOpen.set(false));
   }
   wireSheetSwipe($('city-menu'), () => S.cityMenuOpen.set(false));
+
+  const detailBackdrop = $('detail-backdrop');
+  if (detailBackdrop) detailBackdrop.addEventListener('click', () => actions.closeDetail());
+  const closeDetailBtn = $('close-detail-drawer');
+  if (closeDetailBtn) closeDetailBtn.addEventListener('click', () => actions.closeDetail());
+  const detailPrevBtn = $('detail-prev');
+  if (detailPrevBtn) detailPrevBtn.addEventListener('click', () => actions.stepDetail(-1));
+  const detailNextBtn = $('detail-next');
+  if (detailNextBtn) detailNextBtn.addEventListener('click', () => actions.stepDetail(1));
+  wireSheetSwipe($('stop-detail-drawer'), () => actions.closeDetail(), $('detail-scroll'));
 
   const todayBtn = $('today-jump-btn');
   if (todayBtn) {
@@ -810,6 +845,7 @@ async function init() {
   viewAlert();
   viewFilters();
   viewTimeline();
+  viewStopDetail();
   viewInfo();
   viewTabs();
   viewModals();
