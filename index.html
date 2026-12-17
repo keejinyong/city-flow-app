@@ -10,7 +10,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="City Flow">
   <meta name="color-scheme" id="color-scheme-meta" content="light dark">
-  <meta name="theme-color" id="theme-color-meta" content="#F5F5F7">
+  <meta name="theme-color" id="theme-color-meta" content="#F6F4EF">
   <script>
     // Apply saved appearance before first paint to avoid a flash of the wrong theme
     try {
@@ -20,14 +20,14 @@
       var cfDark = cfTheme === 'dark' || (cfTheme !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
       document.documentElement.setAttribute('data-theme', cfDark ? 'dark' : 'light');
       var tcMeta = document.getElementById('theme-color-meta');
-      if (tcMeta) tcMeta.setAttribute('content', cfDark ? '#090A0D' : '#F5F5F7');
+      if (tcMeta) tcMeta.setAttribute('content', cfDark ? '#0E0E0D' : '#F6F4EF');
     } catch (e) {}
   </script>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="apple-touch-icon" href="./icon-192.png">
   <link rel="icon" type="image/svg+xml" href="./icon.svg">
   <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
-  <link rel="preload" href="./vendor/fonts/bricolage-grotesque.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./vendor/fonts/newsreader-normal-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="./styles.css">
 </head>
@@ -283,6 +283,27 @@
       <div class="selected-dock" id="selected-dock" hidden></div>
     </aside>
   </div>
+
+  <!-- Editorial Stop Detail Sheet (mobile slide-up) / Map-Side Inspector (desktop) -->
+  <div class="detail-backdrop" id="detail-backdrop" data-open="false" aria-hidden="true"></div>
+  <aside class="detail-drawer" id="stop-detail-drawer" data-open="false" role="dialog" aria-modal="true" aria-labelledby="detail-title" inert>
+    <div class="sheet-grabber detail-grabber" aria-hidden="true"></div>
+    <div class="detail-bar">
+      <div class="detail-stepper">
+        <button type="button" class="icon-btn detail-step-btn" id="detail-prev" aria-label="Previous stop" title="Previous stop">
+          <svg class="i" aria-hidden="true"><use href="#i-chevron-left"/></svg>
+        </button>
+        <span class="detail-counter" id="detail-counter"></span>
+        <button type="button" class="icon-btn detail-step-btn" id="detail-next" aria-label="Next stop" title="Next stop">
+          <svg class="i" aria-hidden="true"><use href="#i-chevron-right"/></svg>
+        </button>
+      </div>
+      <button type="button" class="icon-btn round" id="close-detail-drawer" aria-label="Close stop details">
+        <svg class="i" aria-hidden="true"><use href="#i-x"/></svg>
+      </button>
+    </div>
+    <div class="detail-scroll" id="detail-scroll"></div>
+  </aside>
 
   <nav class="tabbar" id="tabbar" aria-label="Primary">
     <div class="tabbar-inner">
