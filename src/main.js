@@ -23,7 +23,7 @@ import {
   MODALS, viewTheme, viewTopbar, viewSync, viewDayStrip, viewHero, viewAlert,
   viewFilters, viewTimeline, viewInfo, viewTabs, viewModals, viewToast,
 } from './timeline.js';
-import { mapState, fitMapToBounds, viewMap, viewMapCards, viewDock } from './map.js';
+import { mapState, fitMapToBounds, zoomMap, viewMap, viewMapCards, viewDock } from './map.js';
 import {
   connForm, openAltSearch, openPlaceModal, viewPlaceModal, wirePlaceModal,
   openStopModal, closeStopModal, viewConnectModal, openConnectModal, copyTextSafe,
@@ -326,9 +326,62 @@ hooks.openPlaceModal = openPlaceModal;
 hooks.openAltSearch = openAltSearch;
 hooks.openSearchModal = openSearchModal;
 
+function wireSheetSwipe(el, onDismiss) {
+  if (!el) return;
+  let startY = 0;
+  let dy = 0;
+  let active = false;
+  let startTime = 0;
+
+  el.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1 || S.wide.peek()) return;
+    const onHandle = Boolean(e.target.closest('.sheet-grabber, .sheet-header, .city-menu-grabber, .city-menu-head'));
+    if (!onHandle && el.scrollTop > 0) return;
+    active = true;
+    startY = e.touches[0].clientY;
+    dy = 0;
+    startTime = Date.now();
+  }, { passive: true });
+
+  el.addEventListener('touchmove', (e) => {
+    if (!active) return;
+    const nextDy = e.touches[0].clientY - startY;
+    if (nextDy <= 0) {
+      if (dy > 0) {
+        dy = 0;
+        el.style.transform = '';
+      }
+      return;
+    }
+    if (!el.classList.contains('is-swiping') && nextDy > 8) {
+      el.classList.add('is-swiping');
+    }
+    if (el.classList.contains('is-swiping')) {
+      dy = nextDy;
+      el.style.transform = `translate3d(0, ${Math.round(dy)}px, 0)`;
+    }
+  }, { passive: true });
+
+  const finish = () => {
+    if (!active) return;
+    active = false;
+    const wasSwiping = el.classList.contains('is-swiping');
+    el.classList.remove('is-swiping');
+    el.style.transform = '';
+    if (!wasSwiping) return;
+    const velocity = dy / Math.max(1, Date.now() - startTime);
+    if (dy > 96 || (dy > 44 && velocity > 0.45)) onDismiss();
+  };
+  el.addEventListener('touchend', finish, { passive: true });
+  el.addEventListener('touchcancel', finish, { passive: true });
+}
+
 function wireEvents() {
   document.querySelectorAll('.nav-tab').forEach((btn) => {
     btn.addEventListener('click', () => actions.setTab(btn.dataset.target));
+  });
+  document.querySelectorAll('.desktop-pane-btn').forEach((btn) => {
+    btn.addEventListener('click', () => actions.setTab(btn.dataset.desktopTab));
   });
 
   $('city-switch').addEventListener('click', () => {
@@ -339,6 +392,7 @@ function wireEvents() {
   if (cityBackdrop) {
     cityBackdrop.addEventListener('click', () => S.cityMenuOpen.set(false));
   }
+  wireSheetSwipe($('city-menu'), () => S.cityMenuOpen.set(false));
 
   const todayBtn = $('today-jump-btn');
   if (todayBtn) {
@@ -372,16 +426,20 @@ function wireEvents() {
   });
 
   $('fit-map-btn').addEventListener('click', fitMapToBounds);
+  const zoomInBtn = $('map-zoom-in');
+  const zoomOutBtn = $('map-zoom-out');
+  if (zoomInBtn) zoomInBtn.addEventListener('click', () => zoomMap(1));
+  if (zoomOutBtn) zoomOutBtn.addEventListener('click', () => zoomMap(-1));
   $('connect-btn').addEventListener('click', openConnectModal);
   $('info-connect-btn').addEventListener('click', openConnectModal);
   $('info-share-btn').addEventListener('click', async () => {
     const m = mode.peek();
     if (m === 'sheet') {
       const ok = await copyTextSafe(buildPartnerShareUrl(S.config.peek().apiUrl, S.config.peek().accessKey));
-      showToast(ok ? 'Partner link copied. Send it by iMessage or WhatsApp.' : 'Copy failed. Open Settings to copy it by hand.');
+      showToast(ok ? 'Partner link copied' : 'Copy failed. Open Settings to copy it.');
     } else if (m === 'bundle') {
       const ok = await copyTextSafe(buildMagicLinkUrl(S.bundleKey.peek()));
-      showToast(ok ? 'Magic link copied. Forward it by iMessage or WhatsApp.' : 'Copy failed. Open Settings to copy it by hand.');
+      showToast(ok ? 'Trip link copied' : 'Copy failed. Open Settings to copy it.');
     }
   });
 
@@ -402,14 +460,14 @@ function wireEvents() {
     showToast('Sorted by time');
   });
 
-  // Close sheets by tapping the dimmed backdrop
+  // Close sheets by tapping the dimmed backdrop or swiping down on touch devices
   Object.values(MODALS).forEach((id) => {
-    $(id).addEventListener('click', (e) => {
-      if (e.target.id === id) {
-        if (id === 'stop-modal-backdrop') closeStopModal();
-        else actions.closeModal();
-      }
+    const backdrop = $(id);
+    const closeThis = () => (id === 'stop-modal-backdrop' ? closeStopModal() : actions.closeModal());
+    backdrop.addEventListener('click', (e) => {
+      if (e.target.id === id) closeThis();
     });
+    wireSheetSwipe(backdrop.querySelector('.sheet'), closeThis);
   });
   $('close-stop-modal').addEventListener('click', closeStopModal);
   $('cancel-stop-btn').addEventListener('click', closeStopModal);
@@ -437,7 +495,7 @@ function wireEvents() {
     const rawMapsUrl = $('field-maps-url').value.trim();
     const mapsUrl = rawMapsUrl ? safeHttpsUrl(rawMapsUrl) : '';
     if (rawMapsUrl && !mapsUrl) {
-      showToast('Maps URL must start with https://', 'err');
+      showToast('Maps link must start with https://', 'err');
       return;
     }
     const body = {
@@ -468,14 +526,21 @@ function wireEvents() {
     }
   });
 
+  let deleteTimer = 0;
   $('delete-stop-btn').addEventListener('click', async () => {
     if (!ui.editing || !ui.editing.stop) return;
     const btn = $('delete-stop-btn');
     if (!ui.deleteArmed) {
       ui.deleteArmed = true;
       setText(btn, 'Tap again to delete');
+      clearTimeout(deleteTimer);
+      deleteTimer = setTimeout(() => {
+        ui.deleteArmed = false;
+        setText(btn, 'Delete');
+      }, 4000);
       return;
     }
+    clearTimeout(deleteTimer);
     const { city: c, stop } = ui.editing;
     try {
       await postMutation({ action: 'delete', city: c.name, row: stop.row, expectedName: stop.name });
@@ -507,7 +572,7 @@ function wireEvents() {
     }
     const key = extractBundleKey(raw);
     if (!key) {
-      showToast('Paste a valid magic link or passkey', 'err');
+      showToast('Paste a valid trip link or key', 'err');
       return;
     }
     batch(() => {
@@ -523,11 +588,11 @@ function wireEvents() {
   $('copy-magic-link-btn').addEventListener('click', async () => {
     const key = extractBundleKey($('conn-bundle-key').value);
     if (!key) {
-      showToast('Enter a valid magic link or passkey first', 'err');
+      showToast('Enter a valid trip link or key first', 'err');
       return;
     }
     const ok = await copyTextSafe(buildMagicLinkUrl(key));
-    showToast(ok ? 'Magic link copied' : 'Could not copy to clipboard');
+    showToast(ok ? 'Trip link copied' : 'Could not copy to clipboard');
   });
 
   $('reset-bundle-local-btn').addEventListener('click', async () => {
@@ -545,7 +610,7 @@ function wireEvents() {
   $('copy-partner-link-btn').addEventListener('click', async () => {
     const apiUrl = safeHttpsUrl($('conn-api-url').value);
     if (!apiUrl) {
-      showToast('Enter a valid https:// Apps Script URL first', 'err');
+      showToast('Enter a valid Apps Script link first', 'err');
       return;
     }
     const ok = await copyTextSafe(buildPartnerShareUrl(apiUrl, $('conn-access-key').value || ''));
@@ -555,18 +620,18 @@ function wireEvents() {
   $('copy-weather-sync-link-btn').addEventListener('click', async () => {
     const apiUrl = safeHttpsUrl($('conn-api-url').value);
     if (!apiUrl) {
-      showToast('Enter a valid https:// Apps Script URL first', 'err');
+      showToast('Enter a valid Apps Script link first', 'err');
       return;
     }
     const ok = await copyTextSafe(buildWeatherSheetSyncUrl(apiUrl, $('conn-access-key').value || ''));
-    showToast(ok ? 'Live Weather sync link copied' : 'Could not copy to clipboard');
+    showToast(ok ? 'Weather sync link copied' : 'Could not copy to clipboard');
   });
 
   $('connect-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const cleanUrl = safeHttpsUrl($('conn-api-url').value.trim());
     if (!cleanUrl) {
-      showToast('Web App URL must start with https://', 'err');
+      showToast('Apps Script link must start with https://', 'err');
       return;
     }
     batch(() => {
@@ -592,7 +657,7 @@ function wireEvents() {
         loadPreviewJsonText(text);
         actions.closeModal();
       } catch (err) {
-        showToast(`Could not open preview JSON: ${(err && err.message) || err}`, 'err');
+        showToast(`Could not open JSON file: ${(err && err.message) || err}`, 'err');
       }
     });
   }
@@ -607,7 +672,7 @@ function wireEvents() {
       setSyncIndicator('demo', 'Demo');
       actions.closeModal();
     });
-    showToast('Switched to the demo trip', 'info');
+    showToast('Switched to sample trip', 'info');
   });
 
   $('reset-demo-btn').addEventListener('click', () => {
@@ -619,7 +684,7 @@ function wireEvents() {
       setPayloadWithSchedule(fresh, false);
       actions.closeModal();
     });
-    showToast('Demo trip reset', 'info');
+    showToast('Sample trip reset', 'info');
   });
 
   $('disconnect-btn').addEventListener('click', () => {
@@ -636,7 +701,7 @@ function wireEvents() {
       setSyncIndicator('demo', 'Demo');
       actions.closeModal();
     });
-    showToast('Cleared the saved passkey and Sheet settings', 'info');
+    showToast('Cleared saved trip data', 'info');
   });
 
   document.querySelectorAll('[data-theme-choice]').forEach((btn) => {

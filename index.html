@@ -3,21 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>City Flow - Itinerary Planner</title>
-  <meta name="description" content="Responsive Wanderlog-style day-by-day travel itinerary viewer synced with your private Google Sheet.">
+  <title>City Flow</title>
+  <meta name="description" content="Day-by-day city itinerary and route map built for walking around on your phone.">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="City Flow">
-  <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" id="theme-color-meta" content="#F1EEE6">
+  <meta name="color-scheme" id="color-scheme-meta" content="light dark">
+  <meta name="theme-color" id="theme-color-meta" content="#F5F5F7">
   <script>
-    // Apply saved appearance before first paint to avoid a light flash in dark mode
+    // Apply saved appearance before first paint to avoid a flash of the wrong theme
     try {
       var cfTheme = localStorage.getItem('cityflow_theme');
+      var csMeta = document.getElementById('color-scheme-meta');
+      if (csMeta) csMeta.setAttribute('content', cfTheme === 'light' || cfTheme === 'dark' ? cfTheme : 'light dark');
       var cfDark = cfTheme === 'dark' || (cfTheme !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
       document.documentElement.setAttribute('data-theme', cfDark ? 'dark' : 'light');
-      if (cfDark) document.getElementById('theme-color-meta').setAttribute('content', '#0B1411');
+      var tcMeta = document.getElementById('theme-color-meta');
+      if (tcMeta) tcMeta.setAttribute('content', cfDark ? '#090A0D' : '#F5F5F7');
     } catch (e) {}
   </script>
   <link rel="manifest" href="./manifest.webmanifest">
@@ -29,6 +32,8 @@
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body data-tab="plan" data-booting="true">
+  <a href="#timeline-pane" class="skip-link">Skip to itinerary</a>
+
   <!-- Icon sprite: one stroke family, used everywhere via <use href="#i-name"> -->
   <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
     <symbol id="i-walk" viewBox="0 0 24 24"><circle cx="13.5" cy="4.2" r="1.9"/><path d="M9.6 21l2.1-6.1M15.2 21l-1.6-4.6-2.4-2.3 1-4.6"/><path d="M7.2 12.8l1.7-3.5 3.3-1.1 2.3 3.1 2.7 1.1"/></symbol>
@@ -53,6 +58,7 @@
     <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6"/></symbol>
     <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m14.5 6-6 6 6 6"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
     <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7.5h9.5M18.5 7.5H20M4 16.5h3.5M12.5 16.5H20"/><circle cx="16" cy="7.5" r="2.4"/><circle cx="10" cy="16.5" r="2.4"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 10.5A7.7 7.7 0 0 0 5.6 7.2L4.5 8.6"/><path d="M4.5 4.5v4.1h4.1"/><path d="M4.5 13.5a7.7 7.7 0 0 0 13.9 3.3l1.1-1.4"/><path d="M19.5 19.5v-4.1h-4.1"/></symbol>
     <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.9"/><path d="M12 2.8v2M12 19.2v2M2.8 12h2M19.2 12h2M5.5 5.5l1.4 1.4M17.1 17.1l1.4 1.4M5.5 18.5l1.4-1.4M17.1 6.9l1.4-1.4"/></symbol>
@@ -91,7 +97,7 @@
   <header class="topbar" id="topbar">
     <div class="topbar-row">
       <div class="title-block">
-        <button type="button" class="city-switch" id="city-switch" aria-haspopup="listbox" aria-expanded="false" aria-controls="city-menu">
+        <button type="button" class="city-switch" id="city-switch" aria-haspopup="dialog" aria-expanded="false" aria-controls="city-menu">
           <span class="title-eyebrow">
             <span class="mode-badge" id="mode-badge">Demo</span>
             <span class="title-eyebrow-text" id="trip-eyebrow"></span>
@@ -104,10 +110,10 @@
       </div>
 
       <div class="top-actions">
-        <button type="button" class="icon-btn" id="search-header-btn" aria-label="Search stops across trip" title="Search stops (/)">
+        <button type="button" class="icon-btn" id="search-header-btn" aria-label="Search stops" title="Search stops (/)">
           <svg class="i" aria-hidden="true"><use href="#i-search"/></svg>
         </button>
-        <button type="button" class="icon-btn sync-btn" id="sync-btn" title="Refresh itinerary" aria-label="Refresh itinerary">
+        <button type="button" class="icon-btn sync-btn" id="sync-btn" title="Refresh trip" aria-label="Refresh trip">
           <svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg>
           <span class="sync-dot" id="sync-dot"></span>
           <span class="sync-label" id="sync-label">Demo</span>
@@ -115,10 +121,10 @@
         <a href="../weather/" id="weather-header-link" class="icon-btn weather-link" target="_blank" rel="noopener noreferrer" aria-label="Live Weather" title="Live Weather">
           <svg class="i" aria-hidden="true"><use href="#i-weather"/></svg>
         </a>
-        <button type="button" class="icon-btn" id="add-stop-header-btn" aria-label="Add a place" title="Add a place">
+        <button type="button" class="icon-btn add-btn" id="add-stop-header-btn" aria-label="Add a place" title="Add a place">
           <svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>
         </button>
-        <button type="button" class="icon-btn" id="connect-btn" aria-label="Settings and sharing" title="Settings and sharing">
+        <button type="button" class="icon-btn" id="connect-btn" aria-label="Settings" title="Settings">
           <svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg>
         </button>
       </div>
@@ -134,21 +140,32 @@
   </header>
 
   <div class="city-menu-backdrop" id="city-menu-backdrop" data-open="false" aria-hidden="true"></div>
-  <div class="city-menu" id="city-menu" role="listbox" aria-label="Cities" data-open="false"></div>
+  <div class="city-menu" id="city-menu" role="dialog" aria-modal="true" aria-label="Choose a city" data-open="false" inert></div>
 
   <div class="workspace" id="workspace">
     <div class="left-col">
-      <main class="pane pane-plan" id="timeline-pane">
+      <div class="desktop-pane-switch" id="desktop-pane-switch" role="tablist" aria-label="Left panel view">
+        <button type="button" class="desktop-pane-btn" data-desktop-tab="plan" role="tab" aria-selected="true">Day plan</button>
+        <button type="button" class="desktop-pane-btn" data-desktop-tab="info" role="tab" aria-selected="false">Trip overview</button>
+      </div>
+
+      <main class="pane pane-plan" id="timeline-pane" tabindex="-1">
         <section class="day-hero" id="day-hero" aria-labelledby="day-title">
           <div class="hero-media" id="hero-media" aria-hidden="true"></div>
           <div class="hero-content">
-            <p class="hero-eyebrow" id="hero-eyebrow"></p>
-            <h2 class="hero-title" id="day-title">Your day</h2>
+            <div class="hero-top">
+              <p class="hero-eyebrow" id="hero-eyebrow"></p>
+              <span class="hero-progress-label" id="hero-progress-label" hidden></span>
+            </div>
+            <h2 class="hero-title" id="day-title">Today</h2>
             <div class="hero-live-row">
-              <div class="hero-live" id="hero-live" hidden></div>
+              <button type="button" class="hero-live" id="hero-live" hidden></button>
               <a class="hero-dir" id="hero-dir" target="_blank" rel="noopener noreferrer" hidden>
                 <svg class="i" aria-hidden="true"><use href="#i-directions"/></svg><span>Go</span>
               </a>
+            </div>
+            <div class="hero-progress" id="hero-progress" hidden aria-hidden="true">
+              <span class="hero-progress-bar" id="hero-progress-bar"></span>
             </div>
             <div class="hero-stats" id="day-stats"></div>
             <div class="hero-peers" id="hero-peers" hidden></div>
@@ -169,7 +186,7 @@
 
         <div class="filter-row" id="filter-row">
           <div class="filter-chips" id="filter-chips" role="toolbar" aria-label="Filter stops"></div>
-          <button type="button" class="text-btn" id="sort-time-btn" hidden title="Sort stops chronologically">
+          <button type="button" class="text-btn" id="sort-time-btn" hidden title="Sort stops by time">
             <svg class="i" aria-hidden="true"><use href="#i-clock"/></svg>
             <span>Sort by time</span>
           </button>
@@ -177,13 +194,13 @@
 
         <ol class="timeline" id="stops-list" aria-label="Stops"></ol>
         <div class="empty-state" id="empty-state" hidden></div>
-        <nav class="day-next-nav" id="day-next-nav" aria-label="Day navigation" hidden></nav>
+        <nav class="day-next-nav" id="day-next-nav" aria-label="Day switcher" hidden></nav>
       </main>
 
       <section class="pane pane-info" id="info-pane" aria-label="Trip overview">
         <article class="info-card trip-route-card" id="trip-route-card" hidden>
           <div class="info-card-head">
-            <h3>Your trip route</h3>
+            <h3>Trip route</h3>
             <span class="count-badge" id="trip-route-summary"></span>
           </div>
           <div class="trip-route-list" id="trip-route-list"></div>
@@ -211,11 +228,11 @@
 
         <article class="info-card">
           <div class="info-card-head">
-            <h3>Skipped and traps</h3>
+            <h3>Skipped places</h3>
             <span class="count-badge" id="skips-count">0</span>
           </div>
           <ul class="skips-list" id="skips-list"></ul>
-          <p class="muted-empty" id="skips-empty" hidden>No skipped places listed for this city.</p>
+          <p class="muted-empty" id="skips-empty" hidden>No skipped places for this city.</p>
         </article>
 
         <article class="info-card">
@@ -226,7 +243,7 @@
           <p class="info-sub" id="sync-detail-text"></p>
           <div class="action-grid">
             <button type="button" class="btn btn-primary" id="info-connect-btn">
-              <svg class="i" aria-hidden="true"><use href="#i-lock"/></svg><span>Unlock private trip</span>
+              <svg class="i" aria-hidden="true"><use href="#i-lock"/></svg><span>Open private trip</span>
             </button>
             <button type="button" class="btn btn-soft" id="info-share-btn" hidden>
               <svg class="i" aria-hidden="true"><use href="#i-share"/></svg><span>Copy link</span>
@@ -245,22 +262,33 @@
     <aside class="pane pane-map" id="map-pane" aria-label="Route map">
       <div id="map" class="map-canvas"></div>
       <div class="map-overlay-top">
-        <span class="glass-chip map-title" id="map-title">Route</span>
-        <button type="button" class="glass-btn" id="fit-map-btn" aria-label="Fit all stops" title="Fit all stops">
-          <svg class="i" aria-hidden="true"><use href="#i-fit"/></svg>
-        </button>
+        <div class="map-overlay-left">
+          <span class="glass-chip map-title" id="map-title">Route</span>
+          <span class="glass-chip map-unmapped" id="map-unmapped" hidden></span>
+        </div>
+        <div class="map-overlay-controls">
+          <button type="button" class="glass-btn map-zoom-btn" id="map-zoom-in" aria-label="Zoom in" title="Zoom in">
+            <svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>
+          </button>
+          <button type="button" class="glass-btn map-zoom-btn" id="map-zoom-out" aria-label="Zoom out" title="Zoom out">
+            <svg class="i" aria-hidden="true"><use href="#i-minus"/></svg>
+          </button>
+          <button type="button" class="glass-btn" id="fit-map-btn" aria-label="Fit all stops" title="Fit all stops">
+            <svg class="i" aria-hidden="true"><use href="#i-fit"/></svg>
+          </button>
+        </div>
       </div>
       <div class="map-fallback" id="map-fallback" hidden></div>
-      <div class="map-carousel" id="map-carousel" aria-label="Stops on this map"></div>
+      <div class="map-carousel" id="map-carousel" role="region" aria-label="Stops on this map"></div>
       <div class="selected-dock" id="selected-dock" hidden></div>
     </aside>
   </div>
 
-  <nav class="tabbar" aria-label="Sections">
+  <nav class="tabbar" id="tabbar" aria-label="Primary">
     <div class="tabbar-inner">
       <span class="tab-indicator" id="tab-indicator" aria-hidden="true"></span>
-      <button type="button" class="nav-tab" data-target="plan" aria-label="Guide">
-        <svg class="i" aria-hidden="true"><use href="#i-list"/></svg><span>Guide</span>
+      <button type="button" class="nav-tab" data-target="plan" aria-label="Plan">
+        <svg class="i" aria-hidden="true"><use href="#i-list"/></svg><span>Plan</span>
       </button>
       <button type="button" class="nav-tab" data-target="map" aria-label="Map">
         <svg class="i" aria-hidden="true"><use href="#i-map"/></svg><span>Map</span>
@@ -272,7 +300,7 @@
   </nav>
 
   <!-- Add / Edit Stop -->
-  <div class="sheet-backdrop" id="stop-modal-backdrop" data-open="false" role="dialog" aria-modal="true" aria-labelledby="stop-modal-title">
+  <div class="sheet-backdrop" id="stop-modal-backdrop" data-open="false" role="dialog" aria-modal="true" aria-labelledby="stop-modal-title" inert>
     <div class="sheet">
       <div class="sheet-grabber" aria-hidden="true"></div>
       <div class="sheet-header">
@@ -283,23 +311,23 @@
       </div>
       <form id="stop-form" class="sheet-body">
         <div class="field-group">
-          <label class="field">
+          <label class="field" for="field-name">
             <span>Place name</span>
             <input type="text" id="field-name" required placeholder="e.g. Senso-ji Temple">
           </label>
           <div class="field-grid">
-            <label class="field">
+            <label class="field" for="field-day">
               <span>Day</span>
               <input type="text" id="field-day" list="day-options" required>
               <datalist id="day-options"></datalist>
             </label>
-            <label class="field">
+            <label class="field" for="field-time">
               <span>Time</span>
               <input type="text" id="field-time" placeholder="09:30">
             </label>
           </div>
           <div class="field-grid">
-            <label class="field">
+            <label class="field" for="field-tier">
               <span>Priority</span>
               <select id="field-tier">
                 <option value="#1 Must">#1 Must</option>
@@ -309,47 +337,47 @@
                 <option value="Logistics">Logistics</option>
               </select>
             </label>
-            <label class="field">
+            <label class="field" for="field-tag">
               <span>Category</span>
               <input type="text" id="field-tag" placeholder="Coffee, Art, Food">
             </label>
           </div>
-          <label class="field field-readonly">
+          <label class="field field-readonly" for="field-city">
             <span>City</span>
             <input type="text" id="field-city" readonly>
           </label>
         </div>
 
         <div class="field-group">
-          <label class="field">
-            <span>Quick tip</span>
-            <input type="text" id="field-tip" placeholder="Reserve ahead or arrive before 9am">
+          <label class="field" for="field-tip">
+            <span>Quick note</span>
+            <input type="text" id="field-tip" placeholder="Book ahead or arrive before 9am">
           </label>
-          <label class="field">
+          <label class="field" for="field-transit">
             <span>Getting to the next stop</span>
             <input type="text" id="field-transit" placeholder="Walk 12 min">
           </label>
-          <label class="field">
-            <span>Detailed notes</span>
-            <textarea id="field-notes" rows="4" placeholder="Reservation, walk-in window, what to order"></textarea>
+          <label class="field" for="field-notes">
+            <span>Full notes</span>
+            <textarea id="field-notes" rows="4" placeholder="Booking info, walk-in hours, what to order"></textarea>
           </label>
         </div>
 
         <details class="disclosure">
-          <summary>Location and map link</summary>
+          <summary>Coordinates and map link</summary>
           <div class="disclosure-body">
             <div class="field-grid">
-              <label class="field">
+              <label class="field" for="field-lat">
                 <span>Latitude</span>
                 <input type="number" step="any" id="field-lat" placeholder="35.7148">
               </label>
-              <label class="field">
+              <label class="field" for="field-lng">
                 <span>Longitude</span>
                 <input type="number" step="any" id="field-lng" placeholder="139.7967">
               </label>
             </div>
-            <label class="field">
-              <span>Google Maps URL (https://)</span>
+            <label class="field" for="field-maps-url">
+              <span>Google Maps link</span>
               <input type="url" id="field-maps-url" placeholder="https://www.google.com/maps/...">
             </label>
           </div>
@@ -366,13 +394,13 @@
   </div>
 
   <!-- Smart Add Place -->
-  <div class="sheet-backdrop" id="place-modal-backdrop" data-open="false" role="dialog" aria-modal="true" aria-labelledby="place-modal-title">
+  <div class="sheet-backdrop" id="place-modal-backdrop" data-open="false" role="dialog" aria-modal="true" aria-labelledby="place-modal-title" inert>
     <div class="sheet">
       <div class="sheet-grabber" aria-hidden="true"></div>
       <div class="sheet-header">
         <div>
           <h2 id="place-modal-title">Add a place</h2>
-          <p class="sheet-sub" id="place-modal-sub">Find it and City Flow slots it into the best day and gap.</p>
+          <p class="sheet-sub" id="place-modal-sub">Search for a spot and pick the best day and time for it.</p>
         </div>
         <button type="button" class="icon-btn round" id="close-place-modal" aria-label="Close">
           <svg class="i" aria-hidden="true"><use href="#i-x"/></svg>
@@ -381,19 +409,19 @@
       <div class="sheet-body">
         <form class="search-field" id="place-search-form">
           <svg class="i" aria-hidden="true"><use href="#i-search"/></svg>
-          <input type="search" id="place-query" autocomplete="off" enterkeyhint="search" placeholder="e.g. Patagonia SoHo store" aria-label="Place name">
+          <input type="search" id="place-query" autocomplete="off" enterkeyhint="search" placeholder="e.g. Patagonia SoHo" aria-label="Place name">
           <button type="submit" class="btn btn-primary btn-sm" id="place-search-btn">Find</button>
         </form>
         <p class="place-source-note" id="place-source-note"></p>
         <ul class="place-results" id="place-results"></ul>
         <div class="place-plan" id="place-plan" hidden>
           <div class="place-preview" id="place-preview"></div>
-          <p class="eyebrow" id="place-plan-eyebrow">Where it fits best</p>
-          <div class="place-options" id="place-options" role="radiogroup" aria-label="Suggested slot"></div>
+          <p class="eyebrow" id="place-plan-eyebrow">Suggested slots</p>
+          <div class="place-options" id="place-options" role="radiogroup" aria-label="Suggested time slot"></div>
           <ul class="place-reasons" id="place-reasons"></ul>
         </div>
         <div class="sheet-footer">
-          <button type="button" class="btn btn-soft" id="place-manual-btn">Add manually</button>
+          <button type="button" class="btn btn-soft" id="place-manual-btn">Enter by hand</button>
           <div class="spacer"></div>
           <button type="button" class="btn btn-primary" id="place-add-btn" disabled>Add to plan</button>
         </div>
@@ -402,7 +430,7 @@
   </div>
 
   <!-- Settings & Sharing -->
-  <div class="sheet-backdrop" id="connect-modal-backdrop" data-open="false" role="dialog" aria-modal="true" aria-labelledby="connect-modal-title">
+  <div class="sheet-backdrop" id="connect-modal-backdrop" data-open="false" role="dialog" aria-modal="true" aria-labelledby="connect-modal-title" inert>
     <div class="sheet">
       <div class="sheet-grabber" aria-hidden="true"></div>
       <div class="sheet-header">
@@ -416,9 +444,9 @@
           <span class="settings-label">Appearance</span>
           <div class="segmented" id="theme-segmented" role="radiogroup" aria-label="Appearance">
             <span class="segmented-thumb" aria-hidden="true"></span>
-            <button type="button" class="seg-btn" data-theme-choice="auto" role="radio">Auto</button>
-            <button type="button" class="seg-btn" data-theme-choice="light" role="radio">Light</button>
-            <button type="button" class="seg-btn" data-theme-choice="dark" role="radio">Dark</button>
+            <button type="button" class="seg-btn" data-theme-choice="auto" role="radio" aria-checked="true">Auto</button>
+            <button type="button" class="seg-btn" data-theme-choice="light" role="radio" aria-checked="false">Light</button>
+            <button type="button" class="seg-btn" data-theme-choice="dark" role="radio" aria-checked="false">Dark</button>
           </div>
         </div>
 
@@ -426,77 +454,77 @@
           <div class="settings-card-head">
             <span class="settings-icon"><svg class="i" aria-hidden="true"><use href="#i-lock"/></svg></span>
             <div>
-              <strong>Private trip passkey</strong>
-              <span>Open your 1-tap magic link in Safari, or paste the magic link or passkey here.</span>
+              <strong>Private trip access</strong>
+              <span>Open your private trip link in Safari, or paste the link or key below.</span>
             </div>
           </div>
-          <label class="field">
-            <span>Magic link or passkey</span>
-            <input type="password" id="conn-bundle-key" autocomplete="off" placeholder="Paste magic link or passkey">
+          <label class="field" for="conn-bundle-key">
+            <span>Trip link or key</span>
+            <input type="password" id="conn-bundle-key" autocomplete="current-password" placeholder="Paste your trip link or key">
           </label>
           <div class="btn-row">
-            <button type="button" class="btn btn-primary" id="unlock-bundle-btn">Unlock private trip</button>
-            <button type="button" class="btn btn-soft" id="copy-magic-link-btn" hidden>Copy magic link</button>
+            <button type="button" class="btn btn-primary" id="unlock-bundle-btn">Open private trip</button>
+            <button type="button" class="btn btn-soft" id="copy-magic-link-btn" hidden>Copy trip link</button>
             <button type="button" class="btn btn-soft" id="reset-bundle-local-btn" hidden>Reset local edits</button>
           </div>
           <div class="share-preview" id="magic-preview" hidden></div>
-          <p class="fine-print">Your itinerary stays encrypted and is decrypted only in this browser. Saved only on this device.</p>
+          <p class="fine-print">Decrypted locally in your browser and stored only on this device.</p>
         </div>
 
         <details class="disclosure" id="places-key-details">
-          <summary>Place search: Google ratings, reviews and photos</summary>
+          <summary>Google ratings and photos in place search</summary>
           <div class="disclosure-body">
-            <p class="field-help">Without a key, Add a place uses OpenStreetMap (location and hours only). With your own Google Maps Platform key, it also pulls Google rating, review count, a review snippet and photos. Restrict the key to this site and to the Maps JavaScript API and Places API (New). It is saved only in this browser.</p>
-            <label class="field">
+            <p class="field-help">Place search uses OpenStreetMap by default. Add your own Google Maps key to include ratings, reviews, and photos. Saved only on this device.</p>
+            <label class="field" for="conn-places-key">
               <span>Google Maps API key</span>
-              <input type="password" id="conn-places-key" autocomplete="off" placeholder="AIza...">
+              <input type="text" id="conn-places-key" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="AIza...">
             </label>
           </div>
         </details>
 
         <details class="disclosure" id="apps-script-details">
-          <summary>Advanced: two-way Google Sheet sync</summary>
+          <summary>Two-way Google Sheet sync</summary>
           <div class="disclosure-body">
-            <label class="field">
-              <span>Apps Script Web App URL (https://)</span>
+            <label class="field" for="conn-api-url">
+              <span>Apps Script web app link</span>
               <input type="url" id="conn-api-url" placeholder="https://script.google.com/macros/s/.../exec">
             </label>
-            <label class="field">
-              <span>Access passcode (ACCESS_KEY)</span>
-              <input type="password" id="conn-access-key" autocomplete="off" placeholder="Optional if empty on script">
+            <label class="field" for="conn-access-key">
+              <span>Sheet passcode</span>
+              <input type="password" id="conn-access-key" autocomplete="current-password" placeholder="Optional">
             </label>
             <div class="share-box" id="share-box" hidden>
               <div class="share-preview" id="share-preview"></div>
               <div class="btn-row">
                 <button type="button" class="btn btn-soft" id="copy-partner-link-btn">Copy partner link</button>
-                <button type="button" class="btn btn-soft" id="copy-weather-sync-link-btn">Copy Live Weather sync link</button>
+                <button type="button" class="btn btn-soft" id="copy-weather-sync-link-btn">Copy weather sync link</button>
               </div>
             </div>
             <div class="btn-row">
-              <button type="submit" class="btn btn-primary" id="save-connect-btn">Save and sync Sheet</button>
+              <button type="submit" class="btn btn-primary" id="save-connect-btn">Save and sync</button>
             </div>
           </div>
         </details>
 
         <div class="sheet-footer wrap">
-          <button type="button" class="btn btn-soft" id="open-preview-file-btn">Preview JSON</button>
+          <button type="button" class="btn btn-soft" id="open-preview-file-btn">Load JSON</button>
           <input type="file" id="preview-file-input" accept="application/json,.json" hidden>
-          <button type="button" class="btn btn-soft" id="use-demo-btn">Switch to demo</button>
-          <button type="button" class="btn btn-soft" id="reset-demo-btn" hidden>Reset demo</button>
-          <button type="button" class="btn btn-danger" id="disconnect-btn" hidden>Clear saved</button>
+          <button type="button" class="btn btn-soft" id="use-demo-btn">Sample trip</button>
+          <button type="button" class="btn btn-soft" id="reset-demo-btn" hidden>Reset sample</button>
+          <button type="button" class="btn btn-danger" id="disconnect-btn" hidden>Clear trip data</button>
         </div>
       </form>
     </div>
   </div>
 
   <!-- Search across all cities and stops -->
-  <div class="sheet-backdrop" id="search-modal-backdrop" data-open="false" role="dialog" aria-modal="true" aria-labelledby="search-modal-title">
+  <div class="sheet-backdrop" id="search-modal-backdrop" data-open="false" role="dialog" aria-modal="true" aria-labelledby="search-modal-title" inert>
     <div class="sheet sheet-search">
       <div class="sheet-grabber" aria-hidden="true"></div>
       <div class="sheet-header">
         <div>
           <h2 id="search-modal-title">Search trip</h2>
-          <p class="sheet-sub" id="search-modal-sub">Find stops, tips, backups, or notes across every city.</p>
+          <p class="sheet-sub" id="search-modal-sub">Every city, stop, note, and backup in one place.</p>
         </div>
         <button type="button" class="icon-btn round" id="close-search-modal" aria-label="Close">
           <svg class="i" aria-hidden="true"><use href="#i-x"/></svg>
@@ -517,7 +545,7 @@
     </div>
   </div>
 
-  <dialog class="photo-lightbox" id="photo-lightbox" aria-label="Photo viewer">
+  <dialog class="photo-lightbox" id="photo-lightbox" closedby="any" aria-label="Photo viewer">
     <div class="lightbox-frame">
       <div class="lightbox-top">
         <div class="lightbox-meta">
