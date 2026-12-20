@@ -303,10 +303,24 @@
       </button>
     </div>
     <div class="detail-scroll" id="detail-scroll"></div>
+    <div class="detail-foot" id="detail-foot">
+      <button type="button" class="detail-foot-btn" id="detail-foot-prev" aria-label="Previous stop">
+        <svg class="i" aria-hidden="true"><use href="#i-chevron-left"/></svg><span>Prev</span>
+      </button>
+      <button type="button" class="detail-foot-close" id="detail-foot-close" aria-label="Close stop details">Done</button>
+      <button type="button" class="detail-foot-btn is-next" id="detail-foot-next" aria-label="Next stop">
+        <span>Next</span><svg class="i" aria-hidden="true"><use href="#i-chevron-right"/></svg>
+      </button>
+    </div>
   </aside>
+
+  <div class="swipe-hint" id="swipe-hint" aria-hidden="true" data-side="" data-ready="false"></div>
 
   <nav class="tabbar" id="tabbar" aria-label="Primary">
     <div class="tabbar-inner">
+      <button type="button" class="tabbar-step" id="tabbar-prev-day" aria-label="Previous day" title="Previous day">
+        <svg class="i" aria-hidden="true"><use href="#i-chevron-left"/></svg>
+      </button>
       <span class="tab-indicator" id="tab-indicator" aria-hidden="true"></span>
       <button type="button" class="nav-tab" data-target="plan" aria-label="Plan">
         <svg class="i" aria-hidden="true"><use href="#i-list"/></svg><span>Plan</span>
@@ -316,6 +330,9 @@
       </button>
       <button type="button" class="nav-tab" data-target="info" aria-label="Trip">
         <svg class="i" aria-hidden="true"><use href="#i-compass"/></svg><span>Trip</span>
+      </button>
+      <button type="button" class="tabbar-step" id="tabbar-next-day" aria-label="Next day" title="Next day">
+        <svg class="i" aria-hidden="true"><use href="#i-chevron-right"/></svg>
       </button>
     </div>
   </nav>

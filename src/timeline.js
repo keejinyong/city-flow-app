@@ -7,7 +7,7 @@ import {
   THEME_KEY, S, ui, hooks, effect, batch, untrack, markEntering,
   cities, activeCityIdx, city, activeDayIdx, day, dayStops,
   chips, activeFilter, shownStops, mode, isDark, today, live,
-  cityGroups, sameDayPeers, nextStep,
+  cityGroups, sameDayPeers, nextStep, prevStep,
   hasCoords, keyFor, stopKey, labelIsToday, stopWindow,
   isDaySortedByTime, parseDayDate, parseStartMinutes, splitDayLabel,
 } from './store.js';
@@ -1136,24 +1136,27 @@ export function viewTimeline() {
     );
 
     if (nextNav) {
-      const curDayIdx = activeDayIdx();
-      const prevDay = curDayIdx > 0 && c.days ? c.days[curDayIdx - 1] : null;
+      const prv = prevStep();
       const nxt = nextStep();
-      if (!prevDay && !nxt) {
+      if (!prv && !nxt) {
         setHidden(nextNav, true);
       } else {
         const navBtns = [];
-        if (prevDay) {
-          const pp = dayParts(prevDay.label, curDayIdx - 1);
+        if (prv) {
+          const pp = dayParts(prv.day.label, prv.dayIdx);
+          const isPrevCity = prv.kind === 'city';
           navBtns.push(h('button', {
-            class: 'day-nav-btn is-prev',
+            class: `day-nav-btn is-prev${isPrevCity ? ' is-city' : ''}`,
             type: 'button',
-            onClick: () => hooks.actions.selectDay(curDayIdx - 1),
+            onClick: () => {
+              if (isPrevCity) hooks.actions.selectCity(prv.cityIdx, prv.dayIdx);
+              else hooks.actions.selectDay(prv.dayIdx);
+            },
           },
           icon('chevron-left'),
           h('span', { class: 'day-nav-text' },
-            h('span', { class: 'day-nav-kicker' }, 'Previous'),
-            h('strong', {}, pp.shortLabel))));
+            h('span', { class: 'day-nav-kicker' }, isPrevCity ? `Previous city · ${pp.shortLabel}` : 'Previous'),
+            h('strong', {}, isPrevCity ? cityLabel(prv.city.name) : pp.shortLabel))));
         }
         if (nxt) {
           const np = dayParts(nxt.day.label, nxt.dayIdx);
@@ -1370,6 +1373,43 @@ export function viewTabs() {
       btn.setAttribute('aria-selected', String(btn.dataset.desktopTab === desktopTab));
     });
   });
+
+  const prevDayBtn = $('tabbar-prev-day');
+  const nextDayBtn = $('tabbar-next-day');
+  if (prevDayBtn || nextDayBtn) {
+    effect(() => {
+      const prv = prevStep();
+      const nxt = nextStep();
+      if (prevDayBtn) {
+        prevDayBtn.disabled = !prv;
+        if (prv) {
+          const pp = dayParts(prv.day.label, prv.dayIdx);
+          const lbl = prv.kind === 'city'
+            ? `Previous city: ${cityLabel(prv.city.name)} (${pp.shortLabel})`
+            : `Previous day: ${pp.shortLabel}`;
+          prevDayBtn.setAttribute('aria-label', lbl);
+          prevDayBtn.title = lbl;
+        } else {
+          prevDayBtn.setAttribute('aria-label', 'No previous day');
+          prevDayBtn.title = 'No previous day';
+        }
+      }
+      if (nextDayBtn) {
+        nextDayBtn.disabled = !nxt;
+        if (nxt) {
+          const np = dayParts(nxt.day.label, nxt.dayIdx);
+          const lbl = nxt.kind === 'city'
+            ? `Next city: ${cityLabel(nxt.city.name)} (${np.shortLabel})`
+            : `Next day: ${np.shortLabel}`;
+          nextDayBtn.setAttribute('aria-label', lbl);
+          nextDayBtn.title = lbl;
+        } else {
+          nextDayBtn.setAttribute('aria-label', 'No next day');
+          nextDayBtn.title = 'No next day';
+        }
+      }
+    });
+  }
 }
 
 export const MODALS = { stop: 'stop-modal-backdrop', place: 'place-modal-backdrop', connect: 'connect-modal-backdrop', search: 'search-modal-backdrop' };
@@ -1400,6 +1440,8 @@ export function viewStopDetail() {
   const counter = $('detail-counter');
   const prevBtn = $('detail-prev');
   const nextBtn = $('detail-next');
+  const footPrevBtn = $('detail-foot-prev');
+  const footNextBtn = $('detail-foot-next');
   let lastKey = '';
   let lastSig = '';
   let lastFocus = null;
@@ -1443,9 +1485,13 @@ export function viewStopDetail() {
     const num = dayIdx >= 0 ? dayIdx + 1 : (visIdx >= 0 ? visIdx + 1 : 1);
     const navList = visIdx >= 0 ? shown : all;
     const navIdx = visIdx >= 0 ? visIdx : dayIdx;
+    const atFirst = navIdx <= 0;
+    const atLast = navIdx < 0 || navIdx >= navList.length - 1;
     setText(counter, `Stop ${navIdx + 1} of ${navList.length}`);
-    prevBtn.disabled = navIdx <= 0;
-    nextBtn.disabled = navIdx < 0 || navIdx >= navList.length - 1;
+    prevBtn.disabled = atFirst;
+    nextBtn.disabled = atLast;
+    if (footPrevBtn) footPrevBtn.disabled = atFirst;
+    if (footNextBtn) footNextBtn.disabled = atLast;
 
     const prevStop = dayIdx > 0 ? all[dayIdx - 1] : null;
     const nextStop = dayIdx >= 0 && dayIdx < all.length - 1 ? all[dayIdx + 1] : null;
@@ -1480,7 +1526,21 @@ export function viewStopDetail() {
 
     const onKey = (e) => {
       if (S.modal.peek()) return;
-      if (e.key === 'Escape') hooks.actions.closeDetail();
+      const lightbox = $('photo-lightbox');
+      if (lightbox && lightbox.open) return;
+      const tag = (e.target && e.target.tagName) || '';
+      const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable);
+      if (e.key === 'Escape') {
+        hooks.actions.closeDetail();
+      } else if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          hooks.actions.stepDetail(-1);
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          hooks.actions.stepDetail(1);
+        }
+      }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
