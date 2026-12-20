@@ -585,6 +585,58 @@ export function findNextChronologicalStep(cities, cityIdx, dayIdx, now) {
   return null;
 }
 
+// Previous chronological step before (cityIdx, dayIdx): previous day in the same city,
+// or the previous city in date order (preferring a same-day earlier handover city first).
+export function findPrevChronologicalStep(cities, cityIdx, dayIdx, now) {
+  const list = Array.isArray(cities) ? cities : [];
+  const curCity = list[cityIdx];
+  if (!curCity || !Array.isArray(curCity.days)) return null;
+
+  if (dayIdx > 0) {
+    return { kind: 'day', cityIdx, dayIdx: dayIdx - 1, city: curCity, day: curCity.days[dayIdx - 1] };
+  }
+
+  // On the first day of a city, check if another city came earlier on the exact same date.
+  const peers = findSameDayPeerCities(list, cityIdx, dayIdx, now);
+  const earlierPeer = peers.find((p) => p.relation === 'earlier');
+  if (earlierPeer) {
+    return { kind: 'city', cityIdx: earlierPeer.cityIdx, dayIdx: earlierPeer.dayIdx, city: earlierPeer.city, day: earlierPeer.day };
+  }
+
+  // Otherwise step back to the latest previous city day before this city's first day.
+  const ref = now instanceof Date ? now : new Date();
+  const ctx = buildTripDateContext(list, ref);
+  const curKeys = cityDayKeys(curCity, ref, ctx);
+  const firstKey = curKeys[dayIdx];
+  if (firstKey !== null) {
+    let best = null;
+    list.forEach((other, oIdx) => {
+      if (oIdx === cityIdx || !Array.isArray(other.days) || !other.days.length) return;
+      const oKeys = cityDayKeys(other, ref, ctx);
+      let prevDayIdx = -1;
+      for (let i = oKeys.length - 1; i >= 0; i -= 1) {
+        if (oKeys[i] !== null && oKeys[i] < firstKey) {
+          prevDayIdx = i;
+          break;
+        }
+      }
+      if (prevDayIdx < 0) return;
+      const prevKey = oKeys[prevDayIdx];
+      if (!best || prevKey > best.key) {
+        best = { key: prevKey, kind: 'city', cityIdx: oIdx, dayIdx: prevDayIdx, city: other, day: other.days[prevDayIdx] };
+      }
+    });
+    if (best) return best;
+  }
+
+  if (cityIdx > 0 && list[cityIdx - 1].days && list[cityIdx - 1].days.length) {
+    const prevCity = list[cityIdx - 1];
+    const lastIdx = prevCity.days.length - 1;
+    return { kind: 'city', cityIdx: cityIdx - 1, dayIdx: lastIdx, city: prevCity, day: prevCity.days[lastIdx] };
+  }
+  return null;
+}
+
 export function isCityDayToday(city, dayIdx, now, tripContext) {
   if (!city || !Array.isArray(city.days) || dayIdx < 0 || dayIdx >= city.days.length) return false;
   const ref = now instanceof Date ? now : new Date();

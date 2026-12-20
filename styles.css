@@ -1442,10 +1442,94 @@ body[data-tab="info"] .pane-info { display: flex; }
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 16px 20px calc(env(safe-area-inset-bottom, 0px) + 24px);
+  padding: 16px 20px 24px;
   display: flex;
   flex-direction: column;
   gap: 18px;
+  transition: transform 0.2s var(--ease-out);
+}
+
+/* Mobile bottom thumb bar inside Stop Detail Sheet */
+.detail-foot {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px calc(env(safe-area-inset-bottom, 0px) + 10px);
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+.detail-foot-btn,
+.detail-foot-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.12s ease, opacity 0.15s ease;
+}
+.detail-foot-btn { justify-self: start; min-width: 92px; }
+.detail-foot-btn.is-next { justify-self: end; }
+.detail-foot-close {
+  min-width: 84px;
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--surface);
+}
+.detail-foot-btn:active:not(:disabled),
+.detail-foot-close:active { transform: scale(0.96); }
+.detail-foot-btn:disabled {
+  opacity: 0.34;
+  cursor: default;
+}
+.detail-foot-btn .i { width: 16px; height: 16px; }
+
+/* Floating edge hint pill while swiping between days */
+.swipe-hint {
+  position: fixed;
+  top: 50%;
+  z-index: 45;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  backdrop-filter: blur(16px) saturate(1.4);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-float);
+  color: var(--ink);
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate3d(0, -50%, 0) scale(0.94);
+  transition: opacity 0.14s ease, transform 0.16s var(--ease-out), border-color 0.14s ease, color 0.14s ease;
+}
+.swipe-hint[data-side="left"] {
+  left: 14px;
+  right: auto;
+  opacity: 1;
+  transform: translate3d(0, -50%, 0) scale(1);
+}
+.swipe-hint[data-side="right"] {
+  right: 14px;
+  left: auto;
+  opacity: 1;
+  transform: translate3d(0, -50%, 0) scale(1);
+}
+.swipe-hint[data-ready="true"] {
+  border-color: var(--accent);
+  color: var(--accent-ink);
 }
 
 /* Editorial Photo Gallery inside Detail Sheet */
@@ -2237,9 +2321,37 @@ body[data-tab="info"] .pane-info { display: flex; }
 .tabbar-inner {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  max-width: 420px;
+  grid-template-columns: 44px repeat(3, minmax(0, 1fr)) 44px;
+  align-items: center;
+  max-width: 460px;
   margin: 0 auto;
+}
+.tabbar-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease, opacity 0.15s ease;
+}
+.tabbar-step .i { width: 20px; height: 20px; stroke-width: 2; }
+.tabbar-step:active:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--ink);
+  transform: scale(0.92);
+}
+.tabbar-step:disabled {
+  opacity: 0.26;
+  cursor: default;
+}
+body[data-tab="info"] .tabbar-step {
+  visibility: hidden;
+  pointer-events: none;
 }
 .tab-indicator { display: none; }
 .nav-tab {
@@ -2761,7 +2873,8 @@ body[data-booting] .workspace { visibility: hidden; animation: cf-boot-reveal 0s
     transition: transform 0.28s var(--ease-out), opacity 0.2s ease;
   }
   .detail-drawer[data-open="true"] { transform: translateX(0); }
-  .detail-grabber { display: none; }
+  .detail-grabber,
+  .detail-foot { display: none; }
 
   /* Subtle map dock when inspector is closed */
   .selected-dock:not([hidden]) {

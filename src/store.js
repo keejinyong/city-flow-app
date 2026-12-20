@@ -12,6 +12,7 @@ import {
   groupCitiesForDisplay,
   findSameDayPeerCities,
   findNextChronologicalStep,
+  findPrevChronologicalStep,
   stopWindow,
   buildTripDateContext,
   isCityDayToday,
@@ -31,6 +32,7 @@ export {
   groupCitiesForDisplay,
   findSameDayPeerCities,
   findNextChronologicalStep,
+  findPrevChronologicalStep,
   stopWindow,
   buildTripDateContext,
   isCityDayToday,
@@ -254,6 +256,8 @@ export const cityGroups = computed(() => groupCitiesForDisplay(cities(), S.now()
 export const sameDayPeers = computed(() => findSameDayPeerCities(cities(), activeCityIdx(), activeDayIdx(), S.now()), ALWAYS);
 
 export const nextStep = computed(() => findNextChronologicalStep(cities(), activeCityIdx(), activeDayIdx(), S.now()), ALWAYS);
+
+export const prevStep = computed(() => findPrevChronologicalStep(cities(), activeCityIdx(), activeDayIdx(), S.now()), ALWAYS);
 
 export function labelIsToday(label, t, cityObj) {
   if (cityObj && Array.isArray(cityObj.days)) {

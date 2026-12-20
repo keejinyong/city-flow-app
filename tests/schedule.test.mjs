@@ -7,6 +7,7 @@ import {
   groupCitiesForDisplay,
   findSameDayPeerCities,
   findNextChronologicalStep,
+  findPrevChronologicalStep,
   parseDateRangeBounds,
 } from '../src/schedule.js';
 
@@ -243,4 +244,35 @@ test('parseDateRangeBounds handles cross-year and short dateRange formats', () =
 
   const b3 = parseDateRangeBounds('Sample 2-day route', new Date(2026, 11, 17));
   assert.equal(b3, null);
+});
+
+test('findPrevChronologicalStep steps back across days and transition cities cleanly', () => {
+  const payload = makeRealTripPayload();
+  const now = new Date(2026, 11, 17, 14, 0);
+  normalizePayloadSchedule(payload, false, now);
+
+  const paIdx = payload.cities.findIndex((c) => c.name === 'Punta Arenas');
+  const ecIdx = payload.cities.findIndex((c) => c.name === 'El Calafate');
+  const firstIdx = 0;
+
+  // Within a city, steps to the previous day
+  const prevInPA = findPrevChronologicalStep(payload.cities, paIdx, 1, now);
+  assert.equal(prevInPA.kind, 'day');
+  assert.equal(prevInPA.cityIdx, paIdx);
+  assert.equal(prevInPA.dayIdx, 0);
+
+  // On Punta Arenas Day 1 (Thu 17 Dec), steps back to same-day earlier handover city Puerto Natales
+  const prevBeforePA = findPrevChronologicalStep(payload.cities, paIdx, 0, now);
+  assert.equal(prevBeforePA.kind, 'city');
+  assert.equal(prevBeforePA.city.name, 'Puerto Natales');
+  assert.match(prevBeforePA.day.label, /^Thu 17 Dec/);
+
+  // On El Calafate Day 1 (Sat 19 Dec), steps back to Puerto Natales Sat 19 Dec
+  const prevBeforeEC = findPrevChronologicalStep(payload.cities, ecIdx, 0, now);
+  assert.equal(prevBeforeEC.kind, 'city');
+  assert.equal(prevBeforeEC.city.name, 'Puerto Natales');
+
+  // At the very first day of the trip, returns null
+  const beforeStart = findPrevChronologicalStep(payload.cities, firstIdx, 0, now);
+  assert.equal(beforeStart, null);
 });

@@ -191,6 +191,77 @@ export function wirePhotoLightbox() {
       step(1);
     }
   });
+
+  // Touch swipe: left/right changes photo, down closes the lightbox.
+  const img = document.getElementById('lightbox-img');
+  let startX = 0;
+  let startY = 0;
+  let dx = 0;
+  let dy = 0;
+  let axis = '';
+  let startTime = 0;
+  let active = false;
+
+  dlg.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) return;
+    active = true;
+    axis = '';
+    dx = 0;
+    dy = 0;
+    startX = e.touches[0].clientX;
+    startY = e.touches[0].clientY;
+    startTime = Date.now();
+  }, { passive: true });
+
+  dlg.addEventListener('touchmove', (e) => {
+    if (!active || e.touches.length !== 1) return;
+    const nextDx = e.touches[0].clientX - startX;
+    const nextDy = e.touches[0].clientY - startY;
+    if (!axis) {
+      if (Math.max(Math.abs(nextDx), Math.abs(nextDy)) < 10) return;
+      if (Math.abs(nextDx) > Math.abs(nextDy) * 1.25) axis = 'x';
+      else if (nextDy > 0) axis = 'y';
+      else {
+        active = false;
+        return;
+      }
+    }
+    dx = nextDx;
+    dy = nextDy;
+    if (img) {
+      img.style.transition = 'none';
+      if (axis === 'x' && lightboxState.photos.length > 1) {
+        const clamped = Math.max(-72, Math.min(72, dx * 0.45));
+        img.style.transform = `translate3d(${Math.round(clamped)}px, 0, 0)`;
+      } else if (axis === 'y' && dy > 0) {
+        const clampedY = Math.min(140, dy * 0.65);
+        img.style.transform = `translate3d(0, ${Math.round(clampedY)}px, 0)`;
+      }
+    }
+  }, { passive: true });
+
+  const finishTouch = () => {
+    if (!active) return;
+    active = false;
+    if (img) {
+      img.style.transition = '';
+      img.style.transform = '';
+    }
+    const elapsed = Math.max(1, Date.now() - startTime);
+    if (axis === 'x' && lightboxState.photos.length > 1) {
+      const vx = Math.abs(dx) / elapsed;
+      if (Math.abs(dx) > 52 || (Math.abs(dx) > 28 && vx > 0.4)) {
+        step(dx < 0 ? 1 : -1);
+      }
+    } else if (axis === 'y') {
+      const vy = dy / elapsed;
+      if (dy > 76 || (dy > 40 && vy > 0.45)) close();
+    }
+    axis = '';
+  };
+
+  dlg.addEventListener('touchend', finishTouch, { passive: true });
+  dlg.addEventListener('touchcancel', finishTouch, { passive: true });
 }
 
 export function buildPhotoGallery(photos, stopName) {
