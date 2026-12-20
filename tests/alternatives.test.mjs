@@ -154,3 +154,38 @@ test('an open alternative beats a current pick that is closed at the slot', () =
   assert.equal(cur.open.state, 'closed');
   assert.equal(ranked[0].beatsCurrent, true);
 });
+
+test('parses Simple but good prefix and compact cost chip while preserving round-trip', () => {
+  const raw = [
+    'Google: 4.7★ (1,200)',
+    'Alternatives:',
+    '- Upscale Grill [4.8★, 2,500 reviews] | Food | Wood-fired tasting menu | 38.6970,-9.2020',
+    '  Hours: 12:00-23:00 daily',
+    '  Cost: ARS 80,000-110,000 pp (~S$65-90)',
+    '- Corner Empanadas [4.6★, 900 reviews] | Food | Simple but good: walk-in oven-baked empanadas | 38.6972,-9.2025',
+    '  Hours: 11:00-22:00 daily',
+    '  Cost: ARS 12,000-18,000 pp (~S$10-15); cash or card',
+  ].join('\n');
+  const alts = A.parse(raw);
+  assert.equal(alts[0].simple, false);
+  assert.equal(alts[0].cost, '~S$65-90');
+  assert.equal(alts[1].simple, true);
+  assert.equal(alts[1].displayTip, 'walk-in oven-baked empanadas');
+  assert.equal(alts[1].tip, 'Simple but good: walk-in oven-baked empanadas');
+  assert.equal(alts[1].cost, '~S$10-15');
+
+  const current = { lat: 38.6975, lng: -9.2032, rating: 4.7, reviews: 1200, hours: '12:00-22:00 daily' };
+  const ctx = { prev: { lat: 38.6979, lng: -9.2068 }, next: { lat: 38.6957, lng: -9.1929 }, weekday: 2, startMins: 780 };
+  const normal = A.rank(current, alts, ctx);
+  assert.equal(normal.hasSimple, true);
+  assert.equal(normal.ranked[0].alt.name, 'Upscale Grill');
+  const simpleRow = normal.ranked.find((r) => r.alt.name === 'Corner Empanadas');
+  assert.deepEqual(simpleRow.chips[0], { text: 'Simple & good', tone: 'simple' });
+  assert.deepEqual(simpleRow.chips[1], { text: '~S$10-15', tone: 'cost' });
+
+  const prefer = A.rank(current, alts, ctx, { preferSimple: true });
+  assert.equal(prefer.ranked[0].alt.name, 'Corner Empanadas');
+  assert.equal(prefer.ranked[0].rank, 1);
+  assert.equal(A.formatCostChip('~US$5-6/slice (S$6.50-7.75)'), 'S$6.50-7.75');
+  assert.equal(A.formatCostChip('~US$14-18/sandwich (~S$18-23)'), '~S$18-23');
+});

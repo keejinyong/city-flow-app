@@ -638,19 +638,32 @@ function buildAlternatives(p, details) {
   const ctx = slotContext(p);
   const here = CityAlternatives.fromStop(stop);
   here.hours = details.facts.filter((f) => /hour|cutoff/i.test(f.label)).map((f) => f.value).join('; ');
-  const { current, ranked } = CityAlternatives.rank(here, alts, ctx);
+  const preferSimple = S.preferSimple();
+  const { current, ranked, hasSimple } = CityAlternatives.rank(here, alts, ctx, { preferSimple });
   const when = [ctx.weekday !== null ? WEEKDAY_NAMES[ctx.weekday] : '', /\d/.test(t.start) ? t.start : ''].filter(Boolean).join(' at ');
   const shut = current.open.state === 'closed' || current.open.state === 'opens';
+  const subCopy = preferSimple && hasSimple
+    ? `Simple, lower-cost backups pinned first${when ? ` for ${when}` : ''}.`
+    : `Sorted by rating, detour, and whether they are open${when ? ` on ${when}` : ''}.`;
   return h('section', { class: 'alts' },
     h('div', { class: 'alts-head' },
       h('div', { class: 'note-head' }, icon('swap'), `Backups for ${slot}`),
-      h('button', { class: 'text-btn alts-add', type: 'button', onClick: () => hooks.openAltSearch(stop) }, icon('plus'), 'Add')),
-    h('p', { class: 'alts-sub' }, `Sorted by rating, detour, and whether they are open${when ? ` on ${when}` : ''}.`),
+      h('div', { class: 'alts-head-actions' },
+        hasSimple
+          ? h('button', {
+            class: 'alts-simple-toggle' + (preferSimple ? ' is-on' : ''),
+            type: 'button',
+            'aria-pressed': String(preferSimple),
+            onClick: () => S.preferSimple.set(!S.preferSimple.peek()),
+          }, 'Keep it simple')
+          : null,
+        h('button', { class: 'text-btn alts-add', type: 'button', onClick: () => hooks.openAltSearch(stop) }, icon('plus'), 'Add'))),
+    h('p', { class: 'alts-sub' }, subCopy),
     shut ? h('p', { class: 'alts-warn' }, icon('alert'), `${stop.name.split(':')[0]} may be closed then (${current.open.label}). Swap in an open backup below.`) : null,
-    h('ol', { class: 'alt-list' }, ranked.map((r) => buildAltRow(r, stop, cityName))));
+    h('ol', { class: 'alt-list' }, ranked.map((r) => buildAltRow(r, stop, cityName, preferSimple))));
 }
 
-function buildAltRow(r, stop, cityName) {
+function buildAltRow(r, stop, cityName, preferSimple) {
   const alt = r.alt;
   const photo = alt.notes ? parseStructuredPlaceDetails({ fullNotes: alt.notes, tier: '' }, cityName).photos[0] : null;
   const media = h('span', { class: `alt-media tone-${tagTone(alt.tag)}` + (photo ? '' : ' is-empty') },
@@ -663,11 +676,12 @@ function buildAltRow(r, stop, cityName) {
     media.prepend(icon(tagIcon(alt.tag)));
   });
   const closed = r.open.state === 'closed' || r.open.state === 'opens';
-  return h('li', { class: 'alt' + (r.rank === 1 && !closed ? ' is-top' : '') + (closed ? ' is-shut' : '') },
+  const tipText = alt.displayTip !== undefined ? alt.displayTip : alt.tip;
+  return h('li', { class: 'alt' + (r.rank === 1 && !closed ? ' is-top' : '') + (closed ? ' is-shut' : '') + (alt.simple && preferSimple && !closed ? ' is-simple' : '') },
     media,
     h('div', { class: 'alt-body' },
       externalLink('alt-name', placeUrl(alt, cityName), [alt.name]),
-      alt.tip ? h('p', { class: 'alt-tip' }, alt.tip) : null),
+      tipText ? h('p', { class: 'alt-tip' }, tipText) : null),
     h('button', { class: 'alt-swap', type: 'button', 'aria-label': `Swap in ${alt.name}`, onClick: () => hooks.actions.swapAlternative(stop, alt.index) },
       icon('swap'), h('span', {}, 'Swap')),
     r.chips.length || r.beatsCurrent
@@ -761,7 +775,12 @@ function updateStopRow(rec, p) {
         details.google.countText ? h('span', { class: 'meta-muted' }, `(${details.google.countText})`) : null));
     }
     if (details.subStops.length) metaParts.push(h('span', { class: 'meta-muted' }, `${details.subStops.length} places`));
-    if (details.alternatives.length) metaParts.push(h('span', { class: 'meta-muted' }, plural(details.alternatives.length, 'backup')));
+    if (details.alternatives.length) {
+      metaParts.push(h('span', { class: 'meta-muted' }, plural(details.alternatives.length, 'backup')));
+      if (details.alternatives.some((a) => a.simple)) {
+        metaParts.push(h('span', { class: 'meta-simple' }, 'Simple option'));
+      }
+    }
     fill(rec.meta, ...metaParts);
     setHidden(rec.meta, !metaParts.length);
 
@@ -1437,6 +1456,7 @@ export function viewStopDetail() {
       c.name,
       d.label,
       liveState,
+      String(S.preferSimple()),
       prevStop ? stopSignature(prevStop) : '',
       nextStop ? stopSignature(nextStop) : '',
     ].join('|');
