@@ -94,6 +94,7 @@ export const S = {
   filter: signal('All'),
   selectedKey: signal(null),
   detailKey: signal(null),
+  preferSimple: signal(false),
   expanded: signal(new Set(), { equals: false }),
   sync: signal({ status: 'demo', label: 'Demo' }, {
     equals: (a, b) => a.status === b.status && a.label === b.label,

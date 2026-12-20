@@ -1716,8 +1716,27 @@ body[data-tab="info"] .pane-info { display: flex; }
   background: var(--bg);
   border: 1px solid var(--line);
 }
-.alts-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.alts-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .alts-head .note-head { margin: 0; color: var(--ink); }
+.alts-head-actions { display: inline-flex; align-items: center; gap: 6px; }
+.alts-simple-toggle {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 0.72rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+.alts-simple-toggle.is-on {
+  border-color: var(--tone-food);
+  background: var(--tone-food-bg);
+  color: var(--tone-food);
+}
 .alts-sub { margin: 4px 0 12px; font-size: 0.8rem; line-height: 1.45; color: var(--ink-3); }
 .alts-warn {
   display: flex;
@@ -1745,6 +1764,7 @@ body[data-tab="info"] .pane-info { display: flex; }
   border: 1px solid var(--line);
 }
 .alt.is-top { border-color: color-mix(in oklab, var(--good) 40%, transparent); }
+.alt.is-simple { border-color: color-mix(in oklab, var(--tone-food) 45%, transparent); }
 .alt.is-shut { opacity: 0.65; }
 .alt-media {
   position: relative;
@@ -1798,8 +1818,21 @@ body[data-tab="info"] .pane-info { display: flex; }
   color: var(--ink-2);
 }
 .alt-chip.alt-flag { background: var(--good-soft); color: var(--good); font-weight: 650; }
+.alt-chip.tone-simple { background: var(--tone-food-bg); color: var(--tone-food); font-weight: 650; }
+.alt-chip.tone-cost { background: var(--surface-2); color: var(--ink); font-weight: 600; }
 .alt-chip.tone-good { background: var(--good-soft); color: var(--good); }
 .alt-chip.tone-warn { background: var(--cutoff-soft); color: var(--cutoff-ink); }
+.alt-chip.tone-bad { background: var(--cutoff-soft); color: var(--cutoff-ink); }
+.meta-simple {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--tone-food-bg);
+  color: var(--tone-food);
+  font-size: 0.68rem;
+  font-weight: 650;
+}
 .alt-links { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 10px; padding-top: 2px; border-top: 1px solid var(--line); }
 .alt-link {
   display: inline-flex;

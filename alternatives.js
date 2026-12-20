@@ -145,6 +145,22 @@
     return '';
   }
 
+  const SIMPLE_RE = /^\s*simple\s+but\s+good\s*[:\-–]\s*/i;
+
+  function formatCostChip(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    // Prefer an explicit SGD/S$ figure when present (e.g. "~S$16-32" or "~SGD 18"), avoiding "US$"
+    const sgd = s.match(/(?:^|[^A-Za-z])(~?\s*(?:S\$|SGD\s*)\s*\d[\d,.]*(?:\s*[-–]\s*(?:S\$|SGD\s*)?\d[\d,.]*)?(?:\s*(?:pp|\/\s*person))?)/i);
+    if (sgd) return sgd[1].replace(/\s+/g, ' ').trim();
+    const first = s.split(/[;\n]/)[0].trim();
+    if (/^free\b/i.test(first)) return 'Free';
+    if (first.length <= 26) return first;
+    const money = first.match(/~?\s*(?:USD|EUR|GBP|ARS|CLP|PEN|JPY|CAD|AUD|US\$|\$|€|£|¥)\s*\d[\d,.]*(?:\s*[-–]\s*\d[\d,.]*)?(?:\s*pp)?/i);
+    if (money) return money[0].replace(/\s+/g, ' ').trim();
+    return `${first.slice(0, 24).trimEnd()}…`;
+  }
+
   function finishAlt(alt, detailLines, index) {
     const lines = detailLines.map((l) => l.trim()).filter(Boolean);
     const nextLeg = lineValue(lines, 'Next leg');
@@ -152,11 +168,17 @@
     let { rating, reviews } = parseRating(alt.ratingText);
     const google = lineValue(notes, '(?:Google|Reviews)');
     if (rating === null && google) ({ rating, reviews } = parseRating(google));
+    const costRaw = lineValue(notes, '(?:Cost|Price|Budget)');
+    const simple = SIMPLE_RE.test(alt.tip) || /\bsimple\s+but\s+good\b/i.test(alt.tip) || /^Simple\s+but\s+good\s*:/im.test(notes.join('\n'));
+    const displayTip = String(alt.tip || '').replace(SIMPLE_RE, '').trim();
     return Object.assign(alt, {
       index,
       notes: notes.join('\n'),
       nextLeg,
       hours: [lineValue(notes, 'Hours'), lineValue(notes, 'Cutoff')].filter(Boolean).join('; '),
+      cost: formatCostChip(costRaw),
+      simple,
+      displayTip,
       rating,
       reviews,
     });
@@ -415,10 +437,12 @@
    * current: { name, lat, lng, rating, reviews, hours }
    * alts: parsed alternatives
    * ctx: { prev, next, weekday (0-6 or null), startMins (or null) }
-   * Returns { current, ranked: [{ alt, rank, score, chips, beatsCurrent }] }
+   * opts: { preferSimple: boolean }
+   * Returns { current, ranked: [{ alt, rank, score, chips, beatsCurrent }], hasSimple }
    */
-  function rank(current, alts, ctx) {
+  function rank(current, alts, ctx, opts) {
     const c = ctx || {};
+    const preferSimple = Boolean(opts && opts.preferSimple);
     const baseRoute = routeMinutes(current, c);
     const describe = (p, order) => {
       const route = routeMinutes(p, c);
@@ -438,8 +462,13 @@
 
     const rows = alts.map((alt, i) => {
       const d = describe(alt, i);
+      const isSimple = Boolean(alt.simple);
+      const closed = d.open.state === 'closed' || d.open.state === 'opens';
+      const effectiveScore = d.score + (preferSimple && isSimple && !closed ? 45 : 0);
       const chips = [];
-      if (d.open.state === 'closed' || d.open.state === 'opens') chips.push({ text: d.open.label, tone: 'bad' });
+      if (isSimple) chips.push({ text: 'Simple & good', tone: 'simple' });
+      if (alt.cost) chips.push({ text: alt.cost, tone: 'cost' });
+      if (closed) chips.push({ text: d.open.label, tone: 'bad' });
       if (isNum(alt.rating)) {
         chips.push({
           text: `${alt.rating.toFixed(1)}★${isNum(alt.reviews) ? ` · ${formatCount(alt.reviews)}` : ''}`,
@@ -454,13 +483,13 @@
       }
       if (d.open.state === 'open') chips.push({ text: d.open.label, tone: 'good' });
       if (d.open.state === 'closing') chips.push({ text: d.open.label, tone: 'warn' });
-      return { alt, score: d.score, chips, beatsCurrent: d.score > cur.score + 5, open: d.open };
+      return { alt, score: effectiveScore, chips, beatsCurrent: d.score > cur.score + 5, open: d.open };
     });
     rows.sort((a, b) => b.score - a.score || a.alt.index - b.alt.index);
     rows.forEach((r, i) => {
       r.rank = i + 1;
     });
-    return { current: cur, ranked: rows };
+    return { current: cur, ranked: rows, hasSimple: alts.some((a) => Boolean(a.simple)) };
   }
 
   return {
@@ -470,6 +499,7 @@
     parseRating,
     parseCount,
     formatCount,
+    formatCostChip,
     serializeAlt,
     compose,
     fromStop,
