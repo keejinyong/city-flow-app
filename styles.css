@@ -201,6 +201,7 @@ html {
   font-size: 16px;
   -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
   background: var(--bg);
   color: var(--ink);
   scroll-padding-top: calc(var(--topbar-h) + 12px);
@@ -212,6 +213,7 @@ body {
   min-height: 100dvh;
   background: var(--bg);
   color: var(--ink);
+  touch-action: manipulation;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
@@ -222,6 +224,9 @@ body.is-reordering { user-select: none; -webkit-user-select: none; }
 
 button, input, select, textarea { font: inherit; color: inherit; }
 a { color: inherit; }
+dialog, [role="dialog"], button, a, input, select, textarea, summary, label, [role="button"], [role="tab"] {
+  touch-action: manipulation;
+}
 [hidden] { display: none !important; }
 
 h1, h2, h3 { text-wrap: balance; }
@@ -2464,7 +2469,7 @@ body[data-tab="info"] .tabbar-step {
   border-radius: var(--r-md);
   background: var(--bg);
   color: var(--ink);
-  font-size: 0.94rem;
+  font-size: 1rem;
   font-weight: 450;
 }
 .field textarea { min-block-size: 84px; resize: vertical; line-height: 1.5; }
@@ -2593,7 +2598,7 @@ body[data-tab="info"] .tabbar-step {
   border: 1px solid var(--line-2);
   border-radius: 999px;
   background: var(--bg);
-  font-size: 0.94rem;
+  font-size: 1rem;
 }
 .place-results, .search-results { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .place-result, .search-result {
