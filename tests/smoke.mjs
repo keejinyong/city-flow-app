@@ -627,9 +627,53 @@ async function run() {
     await evalJs(`document.querySelector('.nav-tab[data-target="info"]').click()`);
     await waitFor(`!document.getElementById('trip-route-card').hidden && document.querySelectorAll('#trip-route-card .route-row').length === 3`);
 
+    // 9. Mobile scaling guardrails: no double-tap zoom, >=16px inputs (no iOS focus zoom),
+    //    and no horizontal overflow across Guide, Map, and Trip tabs.
+    const scalingCheck = await evalJs(`(() => {
+      const ta = (sel) => {
+        const el = document.querySelector(sel);
+        return el ? getComputedStyle(el).touchAction : null;
+      };
+      const fs = (sel) => {
+        const el = document.querySelector(sel);
+        return el ? parseFloat(getComputedStyle(el).fontSize) : null;
+      };
+      return {
+        htmlTa: ta('html'),
+        bodyTa: ta('body'),
+        btnTa: ta('.nav-tab'),
+        dialogTa: ta('#search-modal-backdrop'),
+        dragTa: ta('.drag-handle'),
+        inputSizes: {
+          search: fs('#trip-search-input'),
+          place: fs('#place-query'),
+          name: fs('#field-name'),
+          tier: fs('#field-tier'),
+          notes: fs('#field-notes'),
+          key: fs('#conn-bundle-key'),
+        },
+        infoOverflow: document.documentElement.scrollWidth > window.innerWidth,
+      };
+    })()`);
+    assert.equal(scalingCheck.htmlTa, 'manipulation', `Expected html touch-action: manipulation, got ${scalingCheck.htmlTa}`);
+    assert.equal(scalingCheck.bodyTa, 'manipulation', `Expected body touch-action: manipulation, got ${scalingCheck.bodyTa}`);
+    assert.equal(scalingCheck.btnTa, 'manipulation', `Expected nav button touch-action: manipulation, got ${scalingCheck.btnTa}`);
+    assert.equal(scalingCheck.dialogTa, 'manipulation', `Expected dialog touch-action: manipulation, got ${scalingCheck.dialogTa}`);
+    assert.equal(scalingCheck.dragTa, 'none', `Expected drag handle touch-action: none, got ${scalingCheck.dragTa}`);
+    for (const [label, size] of Object.entries(scalingCheck.inputSizes)) {
+      assert.ok(size >= 16, `Expected ${label} input font-size >= 16px to prevent iOS focus zoom, got ${size}`);
+    }
+    assert.equal(scalingCheck.infoOverflow, false, 'Expected no horizontal overflow on Trip tab');
+    for (const tab of ['plan', 'map']) {
+      await evalJs(`document.querySelector('.nav-tab[data-target="${tab}"]').click()`);
+      await waitFor(`document.body.dataset.tab === '${tab}'`);
+      const hasOverflow = await evalJs(`document.documentElement.scrollWidth > window.innerWidth`);
+      assert.equal(hasOverflow, false, `Expected no horizontal overflow on ${tab} tab`);
+    }
+
     assert.deepEqual(errors, [], `Browser errors detected:\n${errors.join('\n')}`);
     console.log(
-      `PASS smoke: ${demoState.title} (${demoState.stops.length} stops, reorder+Undo ok, Leaflet pins ok, #preview=gz ok, PWA cookie handoff + paste unlock ok, multi-city sort/today/check/search/route ok, CLS ${demoState.cls.toFixed(4)})`
+      `PASS smoke: ${demoState.title} (${demoState.stops.length} stops, reorder+Undo ok, Leaflet pins ok, #preview=gz ok, PWA cookie handoff + paste unlock ok, multi-city sort/today/check/search/route ok, mobile scaling ok, CLS ${demoState.cls.toFixed(4)})`
     );
   } finally {
     cdp.close();
