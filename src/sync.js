@@ -446,7 +446,7 @@ export async function decryptBundle(encObj, keyB64Url) {
   }
   const rawKey = base64UrlToBytes(keyB64Url);
   if (rawKey.byteLength !== 32) {
-    throw new Error('Trip key looks incomplete or invalid');
+    throw new Error('That trip key looks incomplete');
   }
   const iv = base64ToBytes(encObj.iv);
   const ct = base64ToBytes(encObj.ct);
@@ -534,7 +534,7 @@ export function checkHashAutoConnect() {
     scrubUrlHash();
     const cleanApi = safeHttpsUrl(api);
     if (!cleanApi) {
-      showToast('Partner link ignored: link must start with https://', 'err');
+      showToast('Sheet link skipped because it does not start with https://', 'err');
       return false;
     }
     S.previewMode.set(false);
@@ -687,7 +687,7 @@ export async function fetchLivePayload(quiet) {
       redirect: 'follow',
     }, SHEET_GET_TIMEOUT_MS);
     if (!data || !data.ok || !Array.isArray(data.cities)) {
-      throw new Error((data && data.error) || 'Invalid response from Sheet');
+      throw new Error((data && data.error) || 'The Sheet sent back something unexpected');
     }
     setPayloadWithSchedule(data, false);
     S.lastSyncedAt.set(new Date());
@@ -698,13 +698,13 @@ export async function fetchLivePayload(quiet) {
     const cached = loadLiveCache();
     if (cached && cached.payload && !S.payload.peek()) {
       setPayloadWithSchedule(cached.payload, false);
-      setSyncIndicator('err', 'Offline (cached)');
-      showToast('Offline: showing cached itinerary');
+      setSyncIndicator('err', 'Offline (saved)');
+      showToast("You're offline. Showing your saved trip.");
     } else if (S.payload.peek()) {
       setSyncIndicator('err', 'Offline');
       showToast(`Sync failed: ${err.message || err}`);
     } else {
-      setSyncIndicator('err', 'Sync error');
+      setSyncIndicator('err', 'Sync failed');
       showToast(`Could not load Sheet: ${err.message || err}`);
     }
   }
@@ -720,11 +720,11 @@ export async function fetchEncryptedBundle(quiet) {
   try {
     const enc = await fetchJsonWithTimeout('./data.enc.json', { cache: 'no-cache', credentials: 'omit' }, BUNDLE_TIMEOUT_MS);
     if (!enc || enc.alg !== 'AES-GCM' || !enc.iv || !enc.ct) {
-      throw new Error('Encrypted bundle not published yet');
+      throw new Error('No private trip file has been published yet');
     }
     const decrypted = await decryptBundle(enc, S.bundleKey.peek());
     if (!decrypted || !Array.isArray(decrypted.cities)) {
-      throw new Error('Decrypted bundle has invalid structure');
+      throw new Error('The trip file opened but looks damaged');
     }
     const serverUpdated = String(enc.updatedAt || decrypted.updatedAt || '');
     const localSaved = loadBundleLocal();
@@ -753,17 +753,17 @@ export async function fetchEncryptedBundle(quiet) {
     const errMsg = err && err.message ? String(err.message) : String(err);
     if (errName === 'OperationError' || /key|incomplete|invalid/i.test(errMsg)) {
       setSyncIndicator('err', 'Wrong key');
-      showToast('Wrong trip key or unreadable trip file', 'err');
+      showToast("That key doesn't match this trip, or the file is damaged", 'err');
       if (hooks.openConnectModal) hooks.openConnectModal();
       return;
     }
     if (localSaved && localSaved.payload) {
       setPayloadWithSchedule(localSaved.payload, false);
       setSyncIndicator('err', 'Offline');
-      if (!quiet) showToast('Offline: showing saved trip');
+      if (!quiet) showToast("You're offline. Showing your saved trip.");
       return;
     }
-    setSyncIndicator('err', 'Load error');
+    setSyncIndicator('err', "Couldn't load");
     showToast(`Could not load private trip: ${errMsg}`, 'err');
   }
 }
@@ -954,7 +954,7 @@ export function mutateEncryptedLocal(body) {
   const saved = loadBundleLocal();
   const baseUpdatedAt = saved ? saved.baseUpdatedAt : '';
   const working = (saved && saved.payload) || S.payload.peek();
-  if (!working) throw new Error('No unlocked itinerary loaded');
+  if (!working) throw new Error('Open your private trip first');
   const payload = applyLocalMutation(working, body);
   if (body.action === 'toggle') {
     syncDoneMapFromPayload(payload);
@@ -967,7 +967,7 @@ export function mutateEncryptedLocal(body) {
 
 export function mutatePreview(body) {
   const working = S.payload.peek();
-  if (!working) throw new Error('No preview itinerary loaded');
+  if (!working) throw new Error('No preview is open');
   const payload = applyLocalMutation(working, body);
   S.payload.set(payload);
   setSyncIndicator('info', 'Preview');
@@ -993,7 +993,7 @@ export function applySheetResult(res) {
   }
   setSyncIndicator('ok', 'Synced');
   if (res && res.conflict) {
-    showToast('Refreshed: Sheet had a newer change');
+    showToast('The Sheet had newer changes, so the trip was refreshed');
     return;
   }
   S.lastSyncedAt.set(new Date());
@@ -1010,7 +1010,7 @@ export async function postMutation(body) {
       applySheetResult(res);
       return res;
     } catch (err) {
-      setSyncIndicator('err', 'Save error');
+      setSyncIndicator('err', 'Not saved');
       showToast(`Could not save: ${err.message || err}`);
       throw err;
     }
@@ -1061,7 +1061,7 @@ export async function persistReorder(body, from, to) {
     applySheetResult(res);
     return res;
   } catch (err) {
-    setSyncIndicator('err', 'Save error');
+    setSyncIndicator('err', 'Not saved');
     showToast(`Could not save: ${err.message || err}`);
     throw err;
   }
@@ -1145,7 +1145,7 @@ export async function persistPatch(cityName, target, fields, prevPatch) {
     applySheetResult(res);
     return res;
   } catch (err) {
-    setSyncIndicator('err', 'Save error');
+    setSyncIndicator('err', 'Not saved');
     showToast(`Could not save: ${err.message || err}`);
     throw err;
   }

@@ -30,7 +30,7 @@ export function openAltSearch(stop) {
 export function openPlaceModal(altFor) {
   const c = city.peek();
   if (!c) {
-    showToast('Load or select a city first', 'info');
+    showToast('Pick a city first', 'info');
     return;
   }
   $('place-query').value = '';
@@ -146,14 +146,14 @@ export function viewPlaceModal() {
     const opts = st.plan.options || [];
     if (!opts.length) {
       fill($('place-options'));
-      fill(reasons, h('li', { class: 'tone-err' }, icon('alert'), 'No open slot left on the remaining days.'),
+      fill(reasons, h('li', { class: 'tone-err' }, icon('alert'), "There's no free slot left on the remaining days."),
         ...(st.plan.skippedDays || []).map((s) => h('li', {}, icon('x'), `${splitDayLabel(s.label).shortLabel}: ${s.reason}`)));
       addBtn.disabled = true;
       return;
     }
     fill($('place-options'), ...opts.slice(0, 3).map((o, i) =>
       h('button', { class: 'place-option' + (i === st.choice ? ' selected' : ''), type: 'button', role: 'radio', 'aria-checked': String(i === st.choice), onClick: () => patchPlace({ choice: i }) },
-        i === 0 ? h('span', { class: 'place-option-best' }, icon('sparkle'), 'Best fit') : null,
+        i === 0 ? h('span', { class: 'place-option-best' }, icon('star-line'), 'Best fit') : null,
         h('span', { class: 'place-option-day' }, splitDayLabel(o.dayLabel).shortLabel),
         h('span', { class: 'place-option-time' }, o.time))));
     const chosen = opts[st.choice] || opts[0];
@@ -277,7 +277,7 @@ export function wirePlaceModal() {
   if (keyInput) {
     keyInput.addEventListener('change', () => {
       PlaceLookup.setKey(keyInput.value.trim());
-      showToast(keyInput.value.trim() ? 'Google place search key saved in this browser' : 'Google key removed', 'info');
+      showToast(keyInput.value.trim() ? 'Google key saved on this device' : 'Google key removed', 'info');
     });
   }
 }
@@ -288,7 +288,7 @@ export function wirePlaceModal() {
 
 export function openStopModal(c, d, stop) {
   if (!c) {
-    showToast('Load or select a city first', 'info');
+    showToast('Pick a city first', 'info');
     return;
   }
   ui.editing = { city: c, stop: stop || null };
@@ -497,7 +497,7 @@ function searchTripItems(allCities, rawQuery, curCityIdx) {
         cityIdx: cIdx,
         dayIdx: 0,
         cityName: cLabel,
-        dayShort: 'Skipped / trap',
+        dayShort: 'Skipped',
         time: '',
         name: sk.name,
         tag: 'Skip',
@@ -571,7 +571,7 @@ export function viewSearchModal() {
 
     const shown = matches.slice(0, 40);
     setText(statusEl, matches.length > shown.length
-      ? `Showing top ${shown.length} of ${matches.length} matches`
+      ? `Showing ${shown.length} of ${matches.length} matches`
       : (matches.length === 1 ? '1 match' : `${matches.length} matches`));
 
     const tokens = trimmed.split(/\s+/).filter((tk) => tk.length >= 2);

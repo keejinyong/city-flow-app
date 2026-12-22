@@ -167,7 +167,7 @@ export function viewTopbar() {
 
     const scrollKids = [];
     if (groups.currentAndUpcoming.length) {
-      if (groups.past.length) scrollKids.push(h('div', { class: 'city-group-label', role: 'presentation' }, 'Current & upcoming'));
+      if (groups.past.length) scrollKids.push(h('div', { class: 'city-group-label', role: 'presentation' }, 'Now and coming up'));
       groups.currentAndUpcoming.forEach((item) => scrollKids.push(buildCityBtn(item)));
     }
     if (groups.past.length) {
@@ -358,7 +358,7 @@ export function viewHero() {
     chipsOut.push(h('span', { class: 'hero-chip' }, icon('pin'), plural(stops.length, 'stop')));
     const km = dayMappedKm(stops);
     if (km) chipsOut.push(h('span', { class: 'hero-chip' }, icon('route'), `~${km} km`));
-    if (mustCount) chipsOut.push(h('span', { class: 'hero-chip must' }, icon('star'), `${mustCount} must`));
+    if (mustCount) chipsOut.push(h('span', { class: 'hero-chip must' }, icon('star'), `${mustCount} must-see`));
     if (cutoffCount) chipsOut.push(h('span', { class: 'hero-chip cutoff' }, icon('alert'), `${cutoffCount} cutoff${cutoffCount === 1 ? '' : 's'}`));
     if (stops.length) {
       chipsOut.push(h('button', {
@@ -507,7 +507,7 @@ export function viewFilters() {
         const iconName = chipName === 'All' ? null : chipName === 'Must-See' ? 'star' : tagIcon(chipName);
         const node = h('button', { class: `chip tone-${chipName === 'Must-See' ? 'must' : tagTone(chipName)}`, type: 'button', onClick: () => hooks.actions.setFilter(chipName) },
           iconName ? icon(iconName) : null,
-          h('span', { class: 'chip-label' }, chipName === 'Must-See' ? 'Must' : chipName),
+          h('span', { class: 'chip-label' }, chipName === 'Must-See' ? 'Must-see' : chipName),
           h('span', { class: 'chip-count' }));
         return { node };
       },
@@ -582,7 +582,7 @@ function buildRainStrip(rain, compact, nowHour) {
     const showRainTicks = !compact || !(hasCloud && rainKey === cloudKey) && !(hasTemp && rainKey === tempKey);
     blocks.push(
       h('div', { class: 'rain-strip-head' },
-        h('span', { class: 'rain-strip-title' }, 'Rain & dry bag'),
+        h('span', { class: 'rain-strip-title' }, 'Rain'),
         rain.dryBag
           ? h('span', { class: `rain-drybag${hasWet ? ' is-wet' : ' is-dry'}` }, rain.dryBag)
           : null),
@@ -609,7 +609,7 @@ function buildRainStrip(rain, compact, nowHour) {
     const showCloudTicks = !compact || !(hasTemp && cloudKey === tempKey);
     blocks.push(
       h('div', { class: `rain-strip-head${blocks.length ? ' is-subhead' : ''}` },
-        h('span', { class: 'rain-strip-title' }, 'Cloud & peak view'),
+        h('span', { class: 'rain-strip-title' }, 'Cloud cover'),
         rain.peakView
           ? h('span', { class: `cloud-view-pill${hasGoodWindow ? ' is-good' : ' is-veiled'}` }, rain.peakView)
           : null),
@@ -635,7 +635,7 @@ function buildRainStrip(rain, compact, nowHour) {
     const isCold = rain.tempSegments.some((s) => s.tempC <= 6);
     blocks.push(
       h('div', { class: `rain-strip-head${blocks.length ? ' is-subhead' : ''}` },
-        h('span', { class: 'rain-strip-title' }, 'Temp & layers'),
+        h('span', { class: 'rain-strip-title' }, 'Temperature'),
         rain.layers
           ? h('span', { class: `temp-layers-pill${isCold ? ' is-cold' : ' is-mild'}` }, rain.layers)
           : null),
@@ -659,7 +659,7 @@ function buildRainStrip(rain, compact, nowHour) {
 }
 
 const CP_KIND_LABEL = {
-  summit: 'Target',
+  summit: 'Summit',
   cutoff: 'Cutoff',
   bailout: 'Bailout',
   water: 'Water',
@@ -698,26 +698,26 @@ function buildHikePaceTracker(key, checkpoints, compact, isToday, nowMins, stopT
   if (deltaMins !== null) {
     tone = paceToneForDelta(deltaMins);
     if (deltaMins <= -10) badgeText = `${Math.abs(deltaMins)}m ahead`;
-    else if (deltaMins <= 9) badgeText = deltaMins === 0 ? 'On pace' : deltaMins < 0 ? `${Math.abs(deltaMins)}m ahead` : `+${deltaMins}m on pace`;
+    else if (deltaMins <= 9) badgeText = deltaMins === 0 ? 'On pace' : deltaMins < 0 ? `${Math.abs(deltaMins)}m ahead` : `On pace (+${deltaMins}m)`;
     else if (deltaMins <= 25) badgeText = `${deltaMins}m behind`;
-    else badgeText = `${deltaMins}m behind · Watch cutoff`;
+    else badgeText = `${deltaMins}m behind, watch the cutoff`;
 
     const upcomingCutoff = checkpoints.find((cp) => cp.kind === 'cutoff' && cp.idx > lastLogged.idx);
     if (upcomingCutoff && deltaMins > 10) {
-      etaText = `Cutoff est. ${formatClock(upcomingCutoff.mins + deltaMins)}`;
+      etaText = `Est. at cutoff ${formatClock(upcomingCutoff.mins + deltaMins)}`;
     } else {
       etaText = `Est. finish ${formatClock(last.mins + deltaMins)}`;
     }
   } else if (isToday && Number.isFinite(nowMins)) {
     if (nowMins < first.mins) {
       badgeText = `Starts ${first.time}`;
-      etaText = `${humanizeMins(span)} target`;
+      etaText = `${humanizeMins(span)} planned`;
     } else if (nowMins <= last.mins) {
-      badgeText = `Live · ${formatClock(nowMins)}`;
+      badgeText = `Now ${formatClock(nowMins)}`;
       const nextCp = checkpoints.find((cp) => cp.mins >= nowMins);
       etaText = nextCp ? `Next: ${nextCp.name.split(' ')[0]} ${nextCp.time}` : `Finish ${last.time}`;
     } else {
-      badgeText = `Target window ${first.time}–${last.time}`;
+      badgeText = `Planned ${first.time}–${last.time}`;
       etaText = `${checkpoints.length} checkpoints`;
     }
   } else {
@@ -758,7 +758,7 @@ function buildHikePaceTracker(key, checkpoints, compact, isToday, nowMins, stopT
           e.stopPropagation();
           haptic(8);
           clearCheckpointLogs(key);
-          showToast('Reset hike check-ins', 'ok');
+          showToast('Check-ins cleared', 'ok');
         },
       }, 'Reset')
       : null,
@@ -766,7 +766,7 @@ function buildHikePaceTracker(key, checkpoints, compact, isToday, nowMins, stopT
 
   const children = [
     h('div', { class: 'pace-head' },
-      h('span', { class: 'pace-title' }, compact ? 'Hike pace' : 'Hike pace & checkpoints'),
+      h('span', { class: 'pace-title' }, compact ? 'Hike pace' : 'Hike pace and checkpoints'),
       h('div', { class: 'pace-head-right' }, ...headRight)),
     h('div', { class: 'pace-track-wrap' },
       h('div', { class: 'pace-rail' },
@@ -792,7 +792,7 @@ function buildHikePaceTracker(key, checkpoints, compact, isToday, nowMins, stopT
       });
       const multiOmUrl = buildOrganicMapsMultiPinUrl(uniquePins);
       const exportGpx = () => {
-        const gpx = buildCheckpointsGpx(stopTitle || 'Hike Checkpoints', geoCps);
+        const gpx = buildCheckpointsGpx(stopTitle || 'Hike checkpoints', geoCps);
         if (!gpx) return;
         const slug = String(stopTitle || 'hike-checkpoints').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'hike';
         const blob = new Blob([gpx], { type: 'application/gpx+xml' });
@@ -805,15 +805,15 @@ function buildHikePaceTracker(key, checkpoints, compact, isToday, nowMins, stopT
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1500);
         haptic(10);
-        showToast('Downloaded GPX: open in Organic Maps', 'ok');
+        showToast('GPX saved. Open it in Organic Maps.', 'ok');
       };
       const checkGps = () => {
         if (!navigator.geolocation) {
-          showToast('GPS unavailable in this browser', 'err');
+          showToast("This browser can't share your location", 'err');
           return;
         }
         haptic(8);
-        setText(gpsOut, 'Reading offline iPhone GPS...');
+        setText(gpsOut, 'Finding your location…');
         setHidden(gpsOut, false);
         navigator.geolocation.getCurrentPosition(
           (pos) => {
@@ -836,7 +836,7 @@ function buildHikePaceTracker(key, checkpoints, compact, isToday, nowMins, stopT
             );
           },
           () => {
-            setText(gpsOut, 'Could not get GPS fix. Allow Location for Safari in iOS Settings.');
+            setText(gpsOut, "Couldn't find your location. Check that Safari has Location access in iOS Settings.");
           },
           { enableHighAccuracy: true, timeout: 10000, maximumAge: 15000 }
         );
@@ -844,9 +844,9 @@ function buildHikePaceTracker(key, checkpoints, compact, isToday, nowMins, stopT
 
       children.push(
         h('div', { class: 'pace-tools' },
-          multiOmUrl ? h('a', { class: 'pace-tool-btn is-om', href: multiOmUrl }, icon('map'), 'Organic Maps pins') : null,
+          multiOmUrl ? h('a', { class: 'pace-tool-btn is-om', href: multiOmUrl }, icon('map'), 'All pins in Organic Maps') : null,
           h('button', { class: 'pace-tool-btn', type: 'button', onClick: exportGpx }, icon('share'), 'Export GPX'),
-          h('button', { class: 'pace-tool-btn', type: 'button', onClick: checkGps }, icon('compass'), 'GPS check')),
+          h('button', { class: 'pace-tool-btn', type: 'button', onClick: checkGps }, icon('compass'), 'Where am I?')),
         gpsOut
       );
     }
@@ -855,13 +855,13 @@ function buildHikePaceTracker(key, checkpoints, compact, isToday, nowMins, stopT
       children.push(
         h('div', { class: 'pace-legs' },
           h('div', { class: 'pace-legs-head' },
-            h('span', {}, 'Calibrated walking speed by leg'),
-            h('span', {}, 'km/h · elev · time')),
+            h('span', {}, 'Walking speed per section'),
+            h('span', {}, 'Speed · climb · time')),
           ...legs.map((leg) => {
             const pct = Math.max(16, Math.min(100, (leg.speedKmh / 4.2) * 100));
             const elevStr = leg.elevDelta > 20 ? `+${leg.elevDelta}m` : leg.elevDelta < -20 ? `${leg.elevDelta}m` : 'flat';
-            return h('div', { class: 'pace-leg-row', title: `${leg.from} -> ${leg.to}: ${leg.distKm} km in ${humanizeMins(leg.dtMins)} (${leg.minPerKm} min/km)` },
-              h('span', { class: 'pace-leg-name' }, `-> ${leg.to}`),
+            return h('div', { class: 'pace-leg-row', title: `${leg.from} to ${leg.to}: ${leg.distKm} km in ${humanizeMins(leg.dtMins)} (${leg.minPerKm} min/km)` },
+              h('span', { class: 'pace-leg-name' }, `To ${leg.to}`),
               h('span', { class: 'pace-leg-bar', 'aria-hidden': 'true' },
                 h('span', { class: `pace-leg-fill tone-${leg.tone}`, style: `width:${pct.toFixed(0)}%` })),
               h('span', { class: 'pace-leg-val' }, `${leg.speedKmh} km/h · ${elevStr} · ${humanizeMins(leg.dtMins)}`));
@@ -884,7 +884,7 @@ function buildHikePaceTracker(key, checkpoints, compact, isToday, nowMins, stopT
           const est = cp.mins + deltaMins;
           if (cp.kind === 'cutoff' && deltaMins > 10) {
             subTone = 'behind';
-            subText = `Est. ${formatClock(est)} · Behind cutoff`;
+            subText = `Est. ${formatClock(est)}, past cutoff`;
           } else {
             subTone = paceToneForDelta(deltaMins);
             subText = `Est. ${formatClock(est)}`;
@@ -1123,7 +1123,7 @@ function buildStopDetailContent(p) {
     const isWarn = /\b(dissent|giardia|warning|food poisoning|skip|closed|scam|cash only|beware|caution|slippery|rescue)\b/i.test(details.communityText);
     parts.push(h('figure', { class: `quote-block${isWarn ? ' is-warning' : ''}` },
       h('blockquote', { class: 'quote-copy' }, renderEditorialBody(details.communityText, 'note-copy')),
-      h('figcaption', {}, isWarn ? icon('alert') : null, isWarn ? 'Heads up & local notes' : 'What people say')));
+      h('figcaption', {}, isWarn ? icon('alert') : null, isWarn ? 'Good to know' : 'What people say')));
   }
 
   if (details.subStops.length) {
@@ -1144,7 +1144,7 @@ function buildStopDetailContent(p) {
 
   if (details.logistics) {
     parts.push(h('div', { class: 'note-block tone-logistics' },
-      h('div', { class: 'note-head' }, icon('compass'), 'Logistics & timing'),
+      h('div', { class: 'note-head' }, icon('compass'), 'Logistics and timing'),
       renderEditorialBody(details.logistics, 'logistics-copy')));
   }
 
@@ -1218,7 +1218,7 @@ function buildAlternatives(p, details) {
   const when = [ctx.weekday !== null ? WEEKDAY_NAMES[ctx.weekday] : '', /\d/.test(t.start) ? t.start : ''].filter(Boolean).join(' at ');
   const shut = current.open.state === 'closed' || current.open.state === 'opens';
   const subCopy = preferSimple && hasSimple
-    ? `Simple, lower-cost backups pinned first${when ? ` for ${when}` : ''}.`
+    ? `Cheaper, simpler picks first${when ? ` for ${when}` : ''}.`
     : `Sorted by rating, detour, and whether they are open${when ? ` on ${when}` : ''}.`;
   return h('section', { class: 'alts' },
     h('div', { class: 'alts-head' },
@@ -1230,7 +1230,7 @@ function buildAlternatives(p, details) {
             type: 'button',
             'aria-pressed': String(preferSimple),
             onClick: () => S.preferSimple.set(!S.preferSimple.peek()),
-          }, 'Keep it simple')
+          }, 'Simple first')
           : null,
         h('button', { class: 'text-btn alts-add', type: 'button', onClick: () => hooks.openAltSearch(stop) }, icon('plus'), 'Add'))),
     h('p', { class: 'alts-sub' }, subCopy),
@@ -1261,7 +1261,7 @@ function buildAltRow(r, stop, cityName, preferSimple) {
       icon('swap'), h('span', {}, 'Swap')),
     r.chips.length || r.beatsCurrent
       ? h('div', { class: 'alt-chips' },
-        r.beatsCurrent ? h('span', { class: 'alt-chip alt-flag' }, icon('sparkle'), 'Better fit') : null,
+        r.beatsCurrent ? h('span', { class: 'alt-chip alt-flag' }, icon('star-line'), 'Better fit') : null,
         r.chips.map((chip) => h('span', { class: `alt-chip${chip.tone ? ` tone-${chip.tone}` : ''}` }, chip.text)))
       : null,
     h('div', { class: 'alt-links' },
@@ -1369,7 +1369,7 @@ function updateStopRow(rec, p) {
     if (details.alternatives.length) {
       metaParts.push(h('span', { class: 'meta-muted' }, plural(details.alternatives.length, 'backup')));
       if (details.alternatives.some((a) => a.simple)) {
-        metaParts.push(h('span', { class: 'meta-simple' }, 'Simple option'));
+        metaParts.push(h('span', { class: 'meta-simple' }, 'Simple backup'));
       }
     }
     extractQuickBadges(stop).forEach((b) => {
@@ -1457,7 +1457,7 @@ function updateHopRow(rec, item) {
   if (dir || omWalk) {
     const actions = h('div', { class: 'hop-actions' },
       dir ? externalLink('hop-dir', dir, [icon('directions'), h('span', {}, item.to ? `Directions to ${item.to.name.split(':')[0]}` : 'Directions')]) : null,
-      omWalk ? h('a', { class: 'hop-dir is-om', href: omWalk }, icon('compass'), h('span', {}, 'Organic walk')) : null);
+      omWalk ? h('a', { class: 'hop-dir is-om', href: omWalk }, icon('compass'), h('span', {}, 'Walk in Organic Maps')) : null);
     rec.more.appendChild(actions);
   }
 }
@@ -1864,7 +1864,7 @@ export function viewInfo() {
 
     const parts = [];
     if (groups.currentAndUpcoming.length) {
-      if (groups.past.length) parts.push(h('p', { class: 'route-group-label' }, 'Current & upcoming'));
+      if (groups.past.length) parts.push(h('p', { class: 'route-group-label' }, 'Now and coming up'));
       parts.push(h('div', { class: 'route-group' }, ...groups.currentAndUpcoming.map(makeRouteBtn)));
     }
     if (groups.past.length) {
@@ -1937,7 +1937,7 @@ export function viewInfo() {
         setText(btn.children[0].children[0], labelIsToday(x.d.label, t, c) ? 'Today' : p.weekday || 'Day');
         setText(btn.children[0].children[1], p.dateNum);
         setText(btn.children[1].children[0], p.subtitle || p.shortLabel);
-        setText(btn.children[1].children[1], [plural(stops.length, 'stop'), done ? `${done}/${stops.length} done` : '', must ? `${must} must` : '', stops.length ? dayTimeSpan(stops).replace(' - ', '–') : ''].filter(Boolean).join(' · '));
+        setText(btn.children[1].children[1], [plural(stops.length, 'stop'), done ? `${done}/${stops.length} done` : '', must ? `${must} must-see` : '', stops.length ? dayTimeSpan(stops).replace(' - ', '–') : ''].filter(Boolean).join(' · '));
         btn.classList.toggle('active', x.idx === active);
       }
     );
@@ -1959,28 +1959,28 @@ export function viewInfo() {
     const key = S.bundleKey();
     const last = S.lastSyncedAt();
     const c = city();
-    const ts = last ? last.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'cached copy';
+    const ts = last ? `at ${last.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'from a saved copy';
     const detail = $('sync-detail-text');
     const connectBtn = $('info-connect-btn');
     const shareBtn = $('info-share-btn');
     const wa = $('info-whatsapp-btn');
     const label = (btn, text) => setText(btn.querySelector('span'), text);
     if (m === 'sheet') {
-      setText(detail, `Synced with your Google Sheet (${ts}). Edits stay in sync across devices.`);
+      setText(detail, `Synced with your Google Sheet ${ts}. Changes show up on every device you use.`);
       label(connectBtn, 'Sync settings');
       label(shareBtn, 'Copy partner link');
       setHidden(shareBtn, false);
       wa.href = 'https://wa.me/?text=' + encodeURIComponent(`${c ? cityLabel(c.name) : 'Trip'} itinerary and map:\n${buildPartnerShareUrl(cfg.apiUrl, cfg.accessKey)}`);
       setHidden(wa, false);
     } else if (m === 'bundle') {
-      setText(detail, `Private trip loaded (${ts}). Any check-offs or added stops stay saved on this device.`);
-      label(connectBtn, 'Trip link & settings');
+      setText(detail, `Private trip loaded ${ts}. Check-offs and places you add are saved on this device.`);
+      label(connectBtn, 'Trip link and settings');
       label(shareBtn, 'Copy trip link');
       setHidden(shareBtn, false);
       wa.href = 'https://wa.me/?text=' + encodeURIComponent(`${c ? cityLabel(c.name) : 'Trip'} itinerary and map (open in Safari):\n${buildMagicLinkUrl(key)}`);
       setHidden(wa, false);
     } else if (m === 'preview') {
-      setText(detail, 'Showing a temporary preview in this tab. Edits stay here and will not change your saved trip.');
+      setText(detail, "This is a preview. Changes stay in this tab and won't touch your saved trip.");
       label(connectBtn, 'Settings');
       setHidden(shareBtn, true);
       setHidden(wa, true);
@@ -1988,8 +1988,8 @@ export function viewInfo() {
       setText(
         detail,
         isStandalonePwa()
-          ? 'This Home Screen app has its own storage. Tap Open private trip below and paste your trip link, or re-add from Safari after opening it there.'
-          : 'Showing a sample Tokyo trip in this browser. Open your private trip link or paste it in Settings to load your real plan.'
+          ? 'This Home Screen app has its own storage, so it needs your trip link once. Tap Open private trip and paste it, or open the link in Safari and add the app again.'
+          : 'This is a sample Tokyo trip. Open your private trip link, or paste it in Settings, to see your own plan.'
       );
       label(connectBtn, 'Open private trip');
       setHidden(shareBtn, true);

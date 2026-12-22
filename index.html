@@ -75,7 +75,6 @@
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.6 4.4 4.4L19 7.4"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.3"/><path d="m15.6 15.6 4.4 4.4"/></symbol>
     <symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9V5.2A1.2 1.2 0 0 1 5.2 4H9M15 4h3.8A1.2 1.2 0 0 1 20 5.2V9M20 15v3.8a1.2 1.2 0 0 1-1.2 1.2H15M9 20H5.2A1.2 1.2 0 0 1 4 18.8V15"/><circle cx="12" cy="12" r="2.2"/></symbol>
-    <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M11 3.5l1.9 5.1 5.1 1.9-5.1 1.9-1.9 5.1-1.9-5.1-5.1-1.9 5.1-1.9z"/><path d="M18.5 15.5v5M16 18h5"/></symbol>
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.6"/><path d="M8.2 10.5V8a3.8 3.8 0 0 1 7.6 0v2.5"/></symbol>
     <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 3.5v11.5M7.8 7.7 12 3.5l4.2 4.2"/><path d="M5.5 12v6.8a1.7 1.7 0 0 0 1.7 1.7h9.6a1.7 1.7 0 0 0 1.7-1.7V12"/></symbol>
     <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.8" y="5" width="16.4" height="15.4" rx="2.6"/><path d="M3.8 9.8h16.4M8.2 3v4M15.8 3v4"/></symbol>
@@ -507,7 +506,7 @@
             <button type="button" class="btn btn-soft" id="reset-bundle-local-btn" hidden>Reset local edits</button>
           </div>
           <div class="share-preview" id="magic-preview" hidden></div>
-          <p class="fine-print">Decrypted locally in your browser and stored only on this device.</p>
+          <p class="fine-print">Your trip is unlocked in this browser and stays on this device.</p>
         </div>
 
         <details class="disclosure" id="places-key-details">
@@ -546,7 +545,7 @@
         </details>
 
         <div class="sheet-footer wrap">
-          <button type="button" class="btn btn-soft" id="open-preview-file-btn">Load JSON</button>
+          <button type="button" class="btn btn-soft" id="open-preview-file-btn">Open JSON file</button>
           <input type="file" id="preview-file-input" accept="application/json,.json" hidden>
           <button type="button" class="btn btn-soft" id="use-demo-btn">Sample trip</button>
           <button type="button" class="btn btn-soft" id="reset-demo-btn" hidden>Reset sample</button>
@@ -563,7 +562,7 @@
       <div class="sheet-header">
         <div>
           <h2 id="search-modal-title">Search trip</h2>
-          <p class="sheet-sub" id="search-modal-sub">Every city, stop, note, and backup in one place.</p>
+          <p class="sheet-sub" id="search-modal-sub">Search every city, stop, and note.</p>
         </div>
         <button type="button" class="icon-btn round" id="close-search-modal" aria-label="Close">
           <svg class="i" aria-hidden="true"><use href="#i-x"/></svg>

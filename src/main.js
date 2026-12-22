@@ -750,7 +750,7 @@ function wireEvents() {
     const dayVal = $('field-day').value.trim();
     const nameVal = $('field-name').value.trim();
     if (!dayVal || !nameVal) {
-      showToast('Day and place name are required', 'err');
+      showToast('Add a place name and a day', 'err');
       return;
     }
     let latVal;
@@ -842,7 +842,7 @@ function wireEvents() {
     }
     const key = extractBundleKey(raw);
     if (!key) {
-      showToast('Paste a valid trip link or key', 'err');
+      showToast("That doesn't look like a trip link or key", 'err');
       return;
     }
     batch(() => {
@@ -858,7 +858,7 @@ function wireEvents() {
   $('copy-magic-link-btn').addEventListener('click', async () => {
     const key = extractBundleKey($('conn-bundle-key').value);
     if (!key) {
-      showToast('Enter a valid trip link or key first', 'err');
+      showToast('Paste your trip link or key first', 'err');
       return;
     }
     const ok = await copyTextSafe(buildMagicLinkUrl(key));
@@ -873,14 +873,14 @@ function wireEvents() {
     if (S.bundleKey.peek()) {
       ui.dayPickedByUser = false;
       await fetchEncryptedBundle(false);
-      showToast('Local edits reset to the published trip');
+      showToast('Your changes were cleared. Showing the published trip.');
     }
   });
 
   $('copy-partner-link-btn').addEventListener('click', async () => {
     const apiUrl = safeHttpsUrl($('conn-api-url').value);
     if (!apiUrl) {
-      showToast('Enter a valid Apps Script link first', 'err');
+      showToast('Paste your Apps Script link first', 'err');
       return;
     }
     const ok = await copyTextSafe(buildPartnerShareUrl(apiUrl, $('conn-access-key').value || ''));
@@ -890,7 +890,7 @@ function wireEvents() {
   $('copy-weather-sync-link-btn').addEventListener('click', async () => {
     const apiUrl = safeHttpsUrl($('conn-api-url').value);
     if (!apiUrl) {
-      showToast('Enter a valid Apps Script link first', 'err');
+      showToast('Paste your Apps Script link first', 'err');
       return;
     }
     const ok = await copyTextSafe(buildWeatherSheetSyncUrl(apiUrl, $('conn-access-key').value || ''));
@@ -1050,7 +1050,7 @@ async function loadPreviewFromHashSpec(spec) {
     }
   }
   openConnectModal();
-  showToast('Choose a Preview JSON file to load', 'info');
+  showToast('Choose a JSON file to preview', 'info');
   return true;
 }
 
@@ -1085,7 +1085,7 @@ function wireQolFeatures() {
       if (!offlinePill && topbar) {
         offlinePill = document.createElement('div');
         offlinePill.className = 'offline-pill';
-        offlinePill.textContent = 'Offline · Saved copy';
+        offlinePill.textContent = 'Offline · saved copy';
         topbar.appendChild(offlinePill);
       }
       if (offlinePill) offlinePill.hidden = false;
@@ -1099,7 +1099,7 @@ function wireQolFeatures() {
   });
   window.addEventListener('offline', () => {
     syncOnline();
-    showToast('Offline · using saved copy', 'ok');
+    showToast("You're offline. Using your saved copy.", 'ok');
   });
   syncOnline();
 
@@ -1138,7 +1138,7 @@ function wireQolFeatures() {
   nowFab.type = 'button';
   nowFab.className = 'now-fab';
   nowFab.hidden = true;
-  nowFab.textContent = 'Jump to Now';
+  nowFab.textContent = 'Back to now';
   nowFab.addEventListener('click', () => {
     const l = live.peek();
     const target = l && (l.current || l.next);
@@ -1162,7 +1162,7 @@ function wireQolFeatures() {
     }
     const r = node.getBoundingClientRect();
     const offscreen = r.bottom < 80 || r.top > window.innerHeight - 90;
-    nowFab.textContent = l.current ? 'Back to Now' : 'Jump to Next';
+    nowFab.textContent = l.current ? 'Back to now' : 'Jump to next stop';
     nowFab.hidden = !offscreen;
   };
   window.addEventListener('scroll', updateNowFab, { passive: true });
@@ -1213,7 +1213,7 @@ function wireQolFeatures() {
       const cur = S.theme.peek();
       const next = themeOrder[(themeOrder.indexOf(cur) + 1) % themeOrder.length];
       S.theme.set(next);
-      showToast(`Theme: ${next}`, 'ok');
+      showToast(`Appearance: ${next.charAt(0).toUpperCase() + next.slice(1)}`, 'ok');
     });
     const shellMeta = document.createElement('span');
     shellMeta.className = 'qol-shell-meta';
@@ -1225,8 +1225,8 @@ function wireQolFeatures() {
     effect(() => {
       const th = S.theme();
       const on = S.online();
-      themeBtn.textContent = `Theme: ${th.charAt(0).toUpperCase() + th.slice(1)}`;
-      shellMeta.textContent = `Shell v36 · ${on ? 'Online' : 'Offline ready'}`;
+      themeBtn.textContent = `Appearance: ${th.charAt(0).toUpperCase() + th.slice(1)}`;
+      shellMeta.textContent = `Version 37 · ${on ? 'Online' : 'Works offline'}`;
     });
   }
 }
