@@ -274,7 +274,7 @@ export function buildPhotoGallery(photos, stopName) {
 
   const head = el('div', 'photo-gallery-head');
   const hasFood = livePhotos.some((p) => /food|coffee|drink|bakery/i.test(p.tag || ''));
-  head.appendChild(el('span', 'photo-gallery-title', hasFood ? 'Place & Food Photos' : 'Photos'));
+  head.appendChild(el('span', 'photo-gallery-title', hasFood ? 'Place and food photos' : 'Photos'));
 
   const controls = el('div', 'photo-gallery-controls');
   const counter = el('span', 'photo-counter', `1 / ${livePhotos.length}`);

@@ -487,7 +487,7 @@
             const st = stops.find((y) => y.row === x.row) || x;
             reasons.push(
               trimCostPerMin(st, place) < 0.5
-                ? `Uses ${x.trimmed} min of the ${shortName(x)} block`
+                ? `Takes ${x.trimmed} min from ${shortName(x)}`
                 : `Shortens ${shortName(x)} by ${x.trimmed} min`
             );
           });
@@ -500,7 +500,7 @@
               : `Moves ${shortName(first)} and ${moved.length - 1} more stop${moved.length > 2 ? 's' : ''} up to ${first.mins} min later`
           );
         } else if (next) {
-          reasons.push('Fits cleanly without shifting other stops');
+          reasons.push('Fits without moving other stops');
         }
 
         options.push({
