@@ -14,7 +14,7 @@ import {
 import {
   safeHttpsUrl, buildGoogleMapsUrl, buildAppleMapsUrl, buildGoogleDirectionsUrl, placeUrl,
   distanceMeters, formatDistance, cleanQuickTip, parseStructuredPlaceDetails, detailsFor,
-  getDayPeriod, dayTimeSpan, dayParts, tagIcon, tagTone, tierClass,
+  getDayPeriod, dayTimeSpan, dayParts, tagIcon, tagTone, tierClass, extractQuickBadges,
   timeParts, hopMode, hopParts, MODE_WORD, MODE_TITLE, ratingValue, starsMeter, factIcon, cityLabel,
   formatClock, plural, humanizeMins, firstPhotoOfDay,
 } from './format.js';
@@ -343,12 +343,12 @@ export function viewHero() {
     const doneCount = stops.filter((s) => s.done).length;
     const pct = stops.length ? Math.round((doneCount / stops.length) * 100) : 0;
     if (progressWrap && progressBar) {
-      setHidden(progressWrap, doneCount === 0);
+      setHidden(progressWrap, !stops.length);
       progressBar.style.width = `${pct}%`;
     }
     if (progressLabel) {
-      setHidden(progressLabel, doneCount === 0);
-      setText(progressLabel, doneCount ? `${doneCount}/${stops.length} done` : '');
+      setHidden(progressLabel, !stops.length);
+      setText(progressLabel, stops.length ? `${doneCount}/${stops.length} done` : '');
     }
 
     const chipsOut = [h('span', { class: 'hero-chip' }, icon('clock'), dayTimeSpan(stops).replace(' - ', '–'))];
@@ -710,9 +710,10 @@ function buildStopDetailContent(p) {
   }
 
   if (details.communityText) {
-    parts.push(h('figure', { class: 'quote-block' },
+    const isWarn = /\b(dissent|giardia|warning|food poisoning|skip|closed|scam|cash only|beware|caution|slippery|rescue)\b/i.test(details.communityText);
+    parts.push(h('figure', { class: `quote-block${isWarn ? ' is-warning' : ''}` },
       h('blockquote', { class: 'quote-copy' }, details.communityText),
-      h('figcaption', {}, 'What people say')));
+      h('figcaption', {}, isWarn ? icon('alert') : null, isWarn ? 'Heads up & community dissent' : 'What people say')));
   }
 
   if (details.subStops.length) {
@@ -918,6 +919,9 @@ function updateStopRow(rec, p) {
         metaParts.push(h('span', { class: 'meta-simple' }, 'Simple option'));
       }
     }
+    extractQuickBadges(stop).forEach((b) => {
+      metaParts.push(h('span', { class: `meta-pill tone-${b.tone}` }, b.text));
+    });
     fill(rec.meta, ...metaParts);
     setHidden(rec.meta, !metaParts.length);
 
@@ -934,7 +938,8 @@ function updateStopRow(rec, p) {
     rec.checkBtn.setAttribute('aria-pressed', String(Boolean(stop.done)));
     rec.checkBtn.setAttribute('aria-label', stop.done ? `Uncheck ${stop.name}` : `Mark ${stop.name} done`);
     rec.checkBtn.title = stop.done ? 'Checked off (tap to undo)' : 'Mark stop done';
-    rec.node.className = `tl-item tier-${tc}`;
+    const isHike = /^(hike|trail)$/i.test(String(stop.tag || '')) || Boolean(details.rainTimeline);
+    rec.node.className = `tl-item tier-${tc}${isHike ? ' is-hike' : ''}`;
   }
   const liveLabel = liveState === 'now' ? 'Now' : liveState === 'next' ? 'Up next' : '';
   setText(rec.liveSpan, liveLabel);
@@ -1260,7 +1265,10 @@ export function viewTimeline() {
         if (r.type === 'hop') return createHopRow(r, r.key, index);
         if (r.type === 'gap') return { node: h('li', { class: 'tl-gap' }) };
         if (r.type === 'now') return { node: h('li', { class: 'tl-now' }, h('span', { class: 'tl-now-pill' }), h('span', { class: 'tl-now-line' })) };
-        const node = h('li', { class: 'tl-period', 'aria-hidden': 'true' }, h('span', { class: 'tl-period-label' }, r.period), h('span', { class: 'tl-period-rule' }));
+        const periodIcon = r.period === 'Morning' ? 'sunrise' : r.period === 'Evening' ? 'moon' : 'sun';
+        const node = h('li', { class: 'tl-period', 'aria-hidden': 'true' },
+          h('span', { class: 'tl-period-label' }, icon(periodIcon, 'tl-period-icon'), r.period),
+          h('span', { class: 'tl-period-rule' }));
         markEntering(node, index);
         return { node };
       },
@@ -1316,6 +1324,35 @@ export function viewTimeline() {
       }
     }
   });
+
+  // One-handed horizontal swipe between days on touch devices
+  const pane = $('timeline-pane');
+  if (pane && !pane.dataset.swipeWired) {
+    pane.dataset.swipeWired = '1';
+    let sx = 0;
+    let sy = 0;
+    let activeSwipe = false;
+    pane.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1 || e.target.closest('.day-strip, .filter-chips, .drag-handle, input, textarea, select')) {
+        activeSwipe = false;
+        return;
+      }
+      sx = e.touches[0].clientX;
+      sy = e.touches[0].clientY;
+      activeSwipe = true;
+    }, { passive: true });
+    pane.addEventListener('touchend', (e) => {
+      if (!activeSwipe || !e.changedTouches.length) return;
+      activeSwipe = false;
+      const dx = e.changedTouches[0].clientX - sx;
+      const dy = e.changedTouches[0].clientY - sy;
+      if (Math.abs(dx) < 68 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
+      const step = dx < 0 ? nextStep() : prevStep();
+      if (!step) return;
+      if (step.kind === 'city') hooks.actions.selectCity(step.cityIdx, step.dayIdx);
+      else hooks.actions.selectDay(step.dayIdx);
+    }, { passive: true });
+  }
 }
 
 /* ---------- Trip / info pane ---------- */
@@ -1348,7 +1385,7 @@ export function viewInfo() {
           hooks.actions.setTab('plan');
         },
       },
-      h('span', { class: 'route-dot', 'aria-hidden': 'true' }),
+      h('span', { class: 'route-dot', 'aria-hidden': 'true' }, item.status === 'past' ? icon('check') : null),
       h('span', { class: 'route-text' },
         h('span', { class: 'route-top' },
           h('strong', { class: 'route-name' }, cityLabel(item.city.name)),
@@ -1381,7 +1418,16 @@ export function viewInfo() {
     setText($('overview-title'), c ? cityLabel(c.name) : 'No trip loaded');
     setText($('city-date-range'), c ? c.dateRange || '' : 'Open your private trip in Settings or try the sample.');
     const infoAlert = $('info-alert-copy');
-    setText(infoAlert, c && c.alert ? c.alert : '');
+    if (c && c.alert) {
+      const chunks = String(c.alert)
+        .split(/\s+(?=(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+\d{1,2}\s+[A-Z][a-z]{2}\b|Carry\s+|Buy\s+Fri\b)/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (chunks.length > 1) fill(infoAlert, ...chunks.map((ch) => h('p', {}, ch)));
+      else setText(infoAlert, c.alert);
+    } else {
+      setText(infoAlert, '');
+    }
     setHidden(infoAlert, !(c && c.alert));
 
     const statsEl = $('info-stats');

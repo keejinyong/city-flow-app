@@ -604,6 +604,22 @@ export function tierClass(tier) {
   return 'flex';
 }
 
+export function extractQuickBadges(stop) {
+  const combined = `${stop.name || ''} ${stop.quickTip || ''} ${stop.fullNotes || ''}`;
+  const out = [];
+  if (/\bconfirmed\b/i.test(combined)) out.push({ text: 'Confirmed', tone: 'good' });
+  if (/\bcash[\s-]*only\b|\bbring\s+ars\s+cash\b|\bpesos\s+only\b/i.test(combined)) out.push({ text: 'Cash only', tone: 'warn' });
+  if (/\bhard\s+exit\b|\bstrict\s+\d{1,2}:\d{2}\b|\bcutoff\b/i.test(combined) && stop.tier !== 'Cutoff') {
+    const cm = combined.match(/(?:strict|hard\s+exit|leave(?:\s+lagoon)?\s+by)\s*<=?\s*(\d{1,2}:\d{2})/i);
+    out.push({ text: cm ? `Exit ${cm[1]}` : 'Hard cutoff', tone: 'alert' });
+  }
+  if (/\bwater\s+filter\b|\bfilter\s+(?:stream\s+)?water\b/i.test(combined)) out.push({ text: 'Filter water', tone: 'info' });
+  if (/\boffline\s+flexipass\b|\bpassport\b/i.test(combined) && /\bflexipass\b|\btrailhead\b/i.test(combined)) {
+    out.push({ text: 'QR + Passport', tone: 'info' });
+  }
+  return out.slice(0, 3);
+}
+
 export function timeParts(raw) {
   const s = String(raw || '').trim();
   const m = s.match(/(\d{1,2}:\d{2}\s*(?:am|pm)?)(?:\s*[-–]\s*(\d{1,2}:\d{2}\s*(?:am|pm)?))?/i);
