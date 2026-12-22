@@ -494,6 +494,33 @@ export function stopSignature(stop) {
   return [stop.row, stop.done ? 1 : 0, stop.name, stop.time, stop.tier, stop.tag, stop.quickTip, stop.fullNotes, stop.lat, stop.lng, stop.transitNext, stop.mapsUrl, stop.appleMapsUrl].join('\u0001');
 }
 
+function buildRainStrip(rain, compact) {
+  if (!rain || !Array.isArray(rain.segments) || !rain.segments.length) return null;
+  const hasWet = rain.segments.some((s) => s.level !== 'dry');
+  const head = h('div', { class: 'rain-strip-head' },
+    h('span', { class: 'rain-strip-title' }, 'Rain & dry bag'),
+    rain.dryBag
+      ? h('span', { class: `rain-drybag${hasWet ? ' is-wet' : ' is-dry'}` }, rain.dryBag)
+      : null);
+
+  const bar = h('div', { class: 'rain-bar', role: 'img', 'aria-label': rain.segments.map((s) => `${s.range} ${s.label}${s.detail ? ` ${s.detail}` : ''}`).join(', ') },
+    rain.segments.map((s) => h('span', {
+      class: `rain-seg level-${s.level}`,
+      style: `flex:${s.spanHours} 1 0`,
+      title: `${s.range}: ${s.label}${s.detail ? ` (${s.detail})` : ''}`,
+    }, h('span', { class: 'rain-seg-lbl' }, s.label))));
+
+  const ticks = h('div', { class: 'rain-ticks' },
+    rain.segments.map((s) => h('span', {
+      class: `rain-tick level-${s.level}`,
+      style: `flex:${s.spanHours} 1 0`,
+    },
+    h('span', { class: 'rain-tick-hr' }, s.range),
+    !compact && s.detail ? h('span', { class: 'rain-tick-mm' }, s.detail) : null)));
+
+  return h('div', { class: `rain-strip${compact ? ' is-compact' : ' is-detail'}` }, head, bar, ticks);
+}
+
 function buildStopDetailContent(p) {
   const { stop, cityName, prevStop, num, liveState } = p;
   const details = detailsFor(stop, cityName);
@@ -553,6 +580,9 @@ function buildStopDetailContent(p) {
         'aria-pressed': String(Boolean(stop.done)),
         onClick: () => hooks.actions.toggleDone(stop),
       }, icon('check'), h('span', {}, stop.done ? 'Done' : 'Mark done')))));
+
+  const rainEl = buildRainStrip(details.rainTimeline, false);
+  if (rainEl) parts.push(rainEl);
 
   if (details.facts.length) {
     parts.push(h('div', { class: 'facts' }, details.facts.map((f) =>
@@ -731,13 +761,14 @@ function createStopRow(item, key, index) {
     requestAnimationFrame(() => handle.focus());
   });
   // Full-width editorial card: native button opens the detail sheet/inspector; siblings stay accessible (WCAG 4.1.2)
+  const rainSlot = h('div', { class: 'stop-rain', hidden: true });
   const headToggle = h('button', { class: 'stop-main', type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', onClick: () => hooks.actions.openDetail(key) },
-    h('div', { class: 'stop-copy' }, kicker, name, tip, meta),
+    h('div', { class: 'stop-copy' }, kicker, name, tip, rainSlot, meta),
     thumb);
   const side = h('div', { class: 'stop-side' }, checkBtn, handle);
   const card = h('article', { class: 'stop-card' }, headToggle, side);
   const node = h('li', { class: 'tl-item', dataset: { key } }, card);
-  Object.assign(rec, { node, numSpan, timeSpan, catSpan, flagSpan, liveSpan, name, tip, meta, thumb, head: headToggle, card, checkBtn, handle });
+  Object.assign(rec, { node, numSpan, timeSpan, catSpan, flagSpan, liveSpan, name, tip, rainSlot, meta, thumb, head: headToggle, card, checkBtn, handle });
   markEntering(node, index);
   return rec;
 }
@@ -768,6 +799,9 @@ function updateStopRow(rec, p) {
     setHidden(rec.tip, !cleanedTip);
 
     const details = detailsFor(stop, cityName);
+    const rainStrip = buildRainStrip(details.rainTimeline, true);
+    fill(rec.rainSlot, rainStrip);
+    setHidden(rec.rainSlot, !rainStrip);
     const metaParts = [];
     if (details.google) {
       const val = ratingValue(details.google.ratingText);

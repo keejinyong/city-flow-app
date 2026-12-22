@@ -2938,6 +2938,152 @@ body[data-booting] .workspace { visibility: hidden; animation: cf-boot-reveal 0s
   .day-nav-btn:not(.is-city):hover, .search-result:hover, .place-result:hover { border-color: var(--line-2); }
 }
 
+/* ---------- Hike Rain & Dry-Bag Timeline Strip ---------- */
+
+.stop-rain {
+  margin-top: 8px;
+  width: 100%;
+}
+.rain-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  text-align: left;
+}
+.rain-strip.is-detail {
+  margin: 12px 0 4px;
+  padding: 10px 12px;
+  gap: 7px;
+}
+.rain-strip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rain-strip-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.rain-drybag {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(40, 77, 117, 0.12);
+  color: #1F456E;
+}
+.rain-drybag.is-dry {
+  background: var(--good-soft);
+  color: var(--good);
+}
+.rain-bar {
+  display: flex;
+  gap: 2px;
+  height: 22px;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.rain-strip.is-detail .rain-bar {
+  height: 26px;
+}
+.rain-seg {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding: 0 3px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rain-seg.level-dry {
+  background: #DCEAD9;
+  color: #1B5A3A;
+}
+.rain-seg.level-drizzle {
+  background: #CBE0F5;
+  color: #1D4B7A;
+}
+.rain-seg.level-wet {
+  background: #4A82BA;
+  color: #FFFFFF;
+}
+.rain-seg.level-heavy {
+  background: #235082;
+  color: #FFFFFF;
+}
+.rain-seg.level-snow {
+  background: #5B5EA6;
+  color: #FFFFFF;
+}
+.rain-ticks {
+  display: flex;
+  gap: 2px;
+}
+.rain-tick {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.rain-tick-hr {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.rain-tick-mm {
+  font-size: 9.5px;
+  color: var(--ink-4);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+[data-theme="dark"] .rain-drybag {
+  background: rgba(114, 174, 230, 0.18);
+  color: #9AC8F5;
+}
+[data-theme="dark"] .rain-drybag.is-dry {
+  background: rgba(63, 185, 128, 0.16);
+  color: #7AD9AA;
+}
+[data-theme="dark"] .rain-seg.level-dry {
+  background: #234232;
+  color: #9EE0BC;
+}
+[data-theme="dark"] .rain-seg.level-drizzle {
+  background: #224364;
+  color: #A9D1F7;
+}
+[data-theme="dark"] .rain-seg.level-wet {
+  background: #356EA8;
+  color: #F4F9FF;
+}
+[data-theme="dark"] .rain-seg.level-heavy {
+  background: #214B7D;
+  color: #F4F9FF;
+}
+[data-theme="dark"] .rain-seg.level-snow {
+  background: #4F5296;
+  color: #F4F5FF;
+}
+
 /* ---------- High Contrast Mode ---------- */
 
 @media (forced-colors: active) {
