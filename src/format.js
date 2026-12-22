@@ -586,7 +586,7 @@ export function dayParts(label, index) {
 const TAG_ICONS = {
   art: 'palette', design: 'palette', coffee: 'coffee', food: 'utensils', boutiques: 'bag', shops: 'bag',
   festive: 'tree', transit: 'train', drink: 'wine', base: 'bed', logistics: 'clock', skip: 'ban',
-  culture: 'landmark', museum: 'landmark', walk: 'walk', views: 'eye',
+  culture: 'landmark', museum: 'landmark', walk: 'walk', views: 'eye', hike: 'mountain', trail: 'mountain',
 };
 export function tagIcon(tag) {
   return TAG_ICONS[String(tag || '').toLowerCase()] || 'pin';

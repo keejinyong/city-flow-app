@@ -3199,6 +3199,72 @@ body[data-booting] .workspace { visibility: hidden; animation: cf-boot-reveal 0s
   color: #F8D4B0;
 }
 
+/* ---------- v31 Visual Polish: Hike Tag, Full-Width Weather, Live Now, Day Pip, Alert Clamp ---------- */
+
+.tone-hike, .tone-trail {
+  color: var(--tone-walk);
+  background: var(--tone-walk-bg);
+}
+[data-theme="dark"] .tone-hike,
+[data-theme="dark"] .tone-trail {
+  color: #7AD9AA;
+  background: rgba(63, 185, 128, 0.16);
+}
+
+.stop-card.has-rain {
+  flex-direction: column;
+}
+.stop-card-top {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+}
+.stop-card.has-rain > .stop-rain {
+  margin-top: 0;
+  padding: 0 12px 12px;
+}
+.stop-card.has-rain .rain-strip.is-compact {
+  cursor: pointer;
+}
+
+.rain-seg.is-now-seg {
+  position: relative;
+  box-shadow: inset 0 0 0 2px var(--accent);
+  z-index: 1;
+}
+.rain-tick.is-now-seg .rain-tick-hr {
+  color: var(--accent-ink);
+  font-weight: 700;
+}
+[data-theme="dark"] .rain-tick.is-now-seg .rain-tick-hr {
+  color: #F08A74;
+}
+
+.day-tile.has-hike .day-tile-num::after {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--good);
+  margin-left: 3px;
+  vertical-align: super;
+}
+
+.callout-preview {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.callout-body p {
+  margin: 0 0 8px;
+  line-height: 1.48;
+}
+.callout-body p:last-child {
+  margin-bottom: 0;
+}
+
 /* ---------- High Contrast Mode ---------- */
 
 @media (forced-colors: active) {
