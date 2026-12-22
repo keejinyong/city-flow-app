@@ -4,7 +4,7 @@ import {
   reconcile, buildPhotoGallery,
 } from './dom.js';
 import {
-  THEME_KEY, S, ui, hooks, effect, batch, untrack, markEntering,
+  THEME_KEY, S, ui, hooks, effect, batch, untrack, markEntering, showToast, haptic,
   cities, activeCityIdx, city, activeDayIdx, day, dayStops,
   chips, activeFilter, shownStops, mode, isDark, today, live,
   cityGroups, sameDayPeers, nextStep, prevStep,
@@ -15,6 +15,7 @@ import {
   safeHttpsUrl, buildGoogleMapsUrl, buildAppleMapsUrl, buildGoogleDirectionsUrl, placeUrl,
   distanceMeters, formatDistance, cleanQuickTip, parseStructuredPlaceDetails, detailsFor,
   getDayPeriod, dayTimeSpan, dayParts, tagIcon, tagTone, tierClass, extractQuickBadges,
+  stopDurationLabel, extractPhones, dayMappedKm, formatDayPlanText,
   timeParts, hopMode, hopParts, MODE_WORD, MODE_TITLE, ratingValue, starsMeter, factIcon, cityLabel,
   formatClock, plural, humanizeMins, firstPhotoOfDay,
 } from './format.js';
@@ -353,8 +354,26 @@ export function viewHero() {
 
     const chipsOut = [h('span', { class: 'hero-chip' }, icon('clock'), dayTimeSpan(stops).replace(' - ', '–'))];
     chipsOut.push(h('span', { class: 'hero-chip' }, icon('pin'), plural(stops.length, 'stop')));
+    const km = dayMappedKm(stops);
+    if (km) chipsOut.push(h('span', { class: 'hero-chip' }, icon('route'), `~${km} km`));
     if (mustCount) chipsOut.push(h('span', { class: 'hero-chip must' }, icon('star'), `${mustCount} must`));
     if (cutoffCount) chipsOut.push(h('span', { class: 'hero-chip cutoff' }, icon('alert'), `${cutoffCount} cutoff${cutoffCount === 1 ? '' : 's'}`));
+    if (stops.length) {
+      chipsOut.push(h('button', {
+        class: 'hero-chip hero-copy-btn',
+        type: 'button',
+        title: 'Copy day itinerary as plain text',
+        onClick: () => {
+          const text = formatDayPlanText(c.name, d);
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(() => {
+              haptic(10);
+              showToast('Copied day plan', 'ok');
+            }).catch(() => showToast('Could not copy', 'err'));
+          }
+        },
+      }, icon('share'), 'Copy day'));
+    }
     fill(stats, ...chipsOut);
 
     if (peersEl) {
@@ -497,6 +516,29 @@ export function viewFilters() {
         rec.node.setAttribute('aria-pressed', String(chipName === active));
       }
     );
+    const doneCount = stops.filter((s) => s.done).length;
+    const hideOn = S.hideDone();
+    let hideBtn = $('hide-done-chip');
+    if (doneCount > 0) {
+      if (!hideBtn) {
+        hideBtn = h('button', {
+          id: 'hide-done-chip',
+          class: 'chip chip-hide-done',
+          type: 'button',
+          onClick: () => {
+            haptic(10);
+            S.hideDone.set(!S.hideDone.peek());
+          },
+        }, icon('check'), h('span', { class: 'chip-label' }, 'Hide done'));
+        wrap.parentElement.appendChild(hideBtn);
+      }
+      hideBtn.classList.toggle('active', hideOn);
+      hideBtn.setAttribute('aria-pressed', String(hideOn));
+      setHidden(hideBtn, false);
+    } else if (hideBtn) {
+      if (hideOn) S.hideDone.set(false);
+      setHidden(hideBtn, true);
+    }
     setHidden($('filter-row'), stops.length < 2);
   });
   effect(() => {
@@ -627,9 +669,11 @@ function buildStopDetailContent(p) {
   }
 
   // Editorial header block inside sheet/inspector
+  const dur = stopDurationLabel(stop.time);
   const eyebrowParts = [
     h('span', { class: 'detail-stop-num' }, String(num).padStart(2, '0')),
     t.start ? h('span', { class: 'detail-time' }, t.end ? `${t.start}–${t.end}` : t.start) : null,
+    dur ? h('span', { class: 'detail-dur' }, dur) : null,
     stop.tag ? h('span', { class: `detail-tag tone-${tagTone(stop.tag)}` }, stop.tag) : null,
     tc === 'must' ? h('span', { class: 'detail-flag must' }, 'Must-see') : null,
     tc === 'cutoff' ? h('span', { class: 'detail-flag cutoff' }, 'Cutoff') : null,
@@ -682,13 +726,38 @@ function buildStopDetailContent(p) {
   if (rainEl) parts.push(rainEl);
 
   if (details.facts.length) {
-    parts.push(h('div', { class: 'facts' }, details.facts.map((f) =>
-      h('div', { class: 'fact' + (f.tone === 'alert' ? ' tone-alert' : f.tone === 'good' ? ' tone-good' : '') },
+    parts.push(h('div', { class: 'facts' }, details.facts.map((f) => {
+      const isAddr = /^address$/i.test(f.label);
+      return h('div', { class: 'fact' + (f.tone === 'alert' ? ' tone-alert' : f.tone === 'good' ? ' tone-good' : '') },
         h('span', { class: 'fact-icon' }, icon(factIcon(f.label))),
-        h('span', { class: 'fact-text' }, h('span', { class: 'fact-label' }, f.label),
-          /^address$/i.test(f.label)
-            ? externalLink('fact-value fact-link', buildGoogleMapsUrl(`${stop.name.split(':')[0]} ${f.value}`, cityName), [f.value, icon('external', 'fact-link-icon')])
-            : h('span', { class: 'fact-value' }, f.value))))));
+        h('span', { class: 'fact-text' },
+          h('span', { class: 'fact-label' }, f.label),
+          isAddr
+            ? h('span', { class: 'fact-addr-row' },
+              externalLink('fact-value fact-link', buildGoogleMapsUrl(`${stop.name.split(':')[0]} ${f.value}`, cityName), [f.value, icon('external', 'fact-link-icon')]),
+              h('button', {
+                class: 'fact-copy-btn',
+                type: 'button',
+                title: 'Copy address',
+                onClick: () => {
+                  if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(f.value).then(() => {
+                      haptic(10);
+                      showToast('Copied address', 'ok');
+                    }).catch(() => showToast('Could not copy', 'err'));
+                  }
+                },
+              }, 'Copy'))
+            : h('span', { class: 'fact-value' }, f.value)));
+    })));
+  }
+
+  const phones = extractPhones(`${stop.quickTip || ''} ${stop.fullNotes || ''}`);
+  if (phones.length) {
+    parts.push(h('div', { class: 'contact-pills' }, ...phones.flatMap((ph) => [
+      externalLink('contact-pill is-wa', `https://wa.me/${ph.digits}`, [icon('message'), `WhatsApp ${ph.display}`]),
+      h('a', { class: 'contact-pill', href: `tel:+${ph.digits}` }, icon('phone'), 'Call'),
+    ])));
   }
 
   if (details.gettingHere) {
@@ -737,9 +806,42 @@ function buildStopDetailContent(p) {
   const altsEl = buildAlternatives(p, details);
   if (altsEl) parts.push(altsEl);
 
+  const shareStop = () => {
+    const url = placeUrl(stop, cityName);
+    const summary = `${stop.name}${stop.time ? ` (${stop.time})` : ''} - ${cityLabel(cityName)}\n${url}`;
+    if (navigator.share) {
+      navigator.share({ title: stop.name, text: `${stop.name}${stop.time ? ` (${stop.time})` : ''}`, url }).catch(() => {});
+    } else if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(summary).then(() => {
+        haptic(10);
+        showToast('Copied stop link', 'ok');
+      }).catch(() => showToast('Could not copy', 'err'));
+    }
+  };
+
   parts.push(h('footer', { class: 'detail-foot' },
-    h('button', { class: 'text-btn', type: 'button', onClick: () => hooks.openAltSearch(stop) }, icon('plus'), 'Add backup'),
-    h('button', { class: 'text-btn', type: 'button', onClick: () => hooks.openStopModal(city.peek(), day.peek(), stop) }, icon('pencil'), 'Edit stop')));
+    h('div', { class: 'detail-foot-nav' },
+      h('button', { class: 'text-btn', type: 'button', disabled: !p.prevStop, onClick: () => hooks.actions.stepDetail(-1) }, icon('chevron-left'), 'Prev'),
+      h('button', { class: 'text-btn', type: 'button', disabled: !p.nextStop, onClick: () => hooks.actions.stepDetail(1) }, 'Next', icon('chevron-right'))),
+    h('div', { class: 'detail-foot-actions' },
+      h('button', { class: 'text-btn', type: 'button', onClick: shareStop }, icon('share'), 'Share'),
+      hasCoords(stop)
+        ? h('button', {
+          class: 'text-btn',
+          type: 'button',
+          onClick: () => {
+            const coords = `${stop.lat.toFixed(5)}, ${stop.lng.toFixed(5)}`;
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(coords).then(() => {
+                haptic(10);
+                showToast(`Copied GPS: ${coords}`, 'ok');
+              }).catch(() => showToast('Could not copy', 'err'));
+            }
+          },
+        }, icon('compass'), 'GPS')
+        : null,
+      h('button', { class: 'text-btn', type: 'button', onClick: () => hooks.openAltSearch(stop) }, icon('plus'), 'Backup'),
+      h('button', { class: 'text-btn', type: 'button', onClick: () => hooks.openStopModal(city.peek(), day.peek(), stop) }, icon('pencil'), 'Edit'))));
 
   return parts;
 }
@@ -885,7 +987,8 @@ function updateStopRow(rec, p) {
     rec.headSig = sig;
     const t = timeParts(stop.time);
     setText(rec.numSpan, String(num).padStart(2, '0'));
-    const timeText = t.start ? (t.end ? `${t.start}–${t.end}` : t.start) : '';
+    const dur = stopDurationLabel(stop.time);
+    const timeText = t.start ? (t.end ? `${t.start}–${t.end}${dur ? ` · ${dur}` : ''}` : t.start) : '';
     setText(rec.timeSpan, timeText);
     setHidden(rec.timeSpan, !timeText);
     setText(rec.catSpan, stop.tag || '');
@@ -1628,6 +1731,27 @@ export function viewStopDetail() {
   let lastKey = '';
   let lastSig = '';
   let lastFocus = null;
+
+  if (drawer && !drawer.dataset.swipeDownWired) {
+    drawer.dataset.swipeDownWired = '1';
+    let sy = 0;
+    let armed = false;
+    drawer.addEventListener('touchstart', (e) => {
+      if (S.wide.peek() || e.touches.length !== 1) return;
+      if (scroll && scroll.scrollTop > 4) return;
+      sy = e.touches[0].clientY;
+      armed = true;
+    }, { passive: true });
+    drawer.addEventListener('touchend', (e) => {
+      if (!armed || !e.changedTouches.length) return;
+      armed = false;
+      const dy = e.changedTouches[0].clientY - sy;
+      if (dy > 84 && (!scroll || scroll.scrollTop <= 4)) {
+        haptic(8);
+        hooks.actions.closeDetail();
+      }
+    }, { passive: true });
+  }
 
   effect(() => {
     const key = S.detailKey();

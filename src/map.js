@@ -1,11 +1,12 @@
 /* Leaflet route map, numbered pins, mobile card carousel, and desktop dock. */
 import { $, h, icon, fill, setText, setHidden, externalLink, reconcile } from './dom.js';
 import {
-  S, ui, hooks, effect, untrack, batch,
+  S, ui, hooks, effect, untrack, batch, showToast,
   city, activeDayIdx, day, dayStops, activeFilter, shownStops, hasCoords, stopKey,
 } from './store.js';
 import {
   safeHttpsUrl, buildAppleMapsUrl, buildGoogleDirectionsUrl, placeUrl, cleanQuickTip, detailsFor,
+  distanceMeters, formatDistance,
   dayParts, tagIcon, tagTone, tierClass, timeParts, hopMode, ratingValue, plural,
 } from './format.js';
 import { stopSignature } from './timeline.js';
@@ -17,6 +18,7 @@ export const mapState = {
   fallback: false,
   markers: null,
   routes: null,
+  userMarker: null,
   byKey: new Map(),
   coords: [],
   viewId: '',
@@ -171,13 +173,16 @@ export function viewMap() {
       const mode = hopMode(a.transitNext || '');
       const pts = [[a.lat, a.lng], [b.lat, b.lng]];
       window.L.polyline(pts, { className: 'route-casing', weight: 9, lineCap: 'round', lineJoin: 'round' }).addTo(mapState.routes);
-      window.L.polyline(pts, {
+      const line = window.L.polyline(pts, {
         className: `route-line mode-${mode}`,
         weight: mode === 'walk' ? 4.5 : 4,
         dashArray: mode === 'walk' ? '1 9' : null,
         lineCap: 'round',
         lineJoin: 'round',
       }).addTo(mapState.routes);
+      if (a.transitNext) {
+        line.bindTooltip(`${a.name.split(':')[0]} → ${b.name.split(':')[0]}: ${a.transitNext}`, { sticky: true, direction: 'top', className: 'route-leg-tip' });
+      }
       const midLat = (a.lat + b.lat) / 2;
       const midLng = (a.lng + b.lng) / 2;
       const dLat = b.lat - a.lat;
@@ -197,6 +202,62 @@ export function viewMap() {
       });
     }
     S.markersVersion.update((v) => v + 1);
+  });
+
+  // Live GPS pulsing blue dot + map legend + locate button
+  const mapPane = $('map-pane');
+  if (mapPane && !mapPane.querySelector('.map-gps-btn')) {
+    const gpsBtn = h('button', {
+      class: 'map-gps-btn',
+      type: 'button',
+      title: 'Show my GPS location',
+      'aria-label': 'Show my GPS location',
+      onClick: () => {
+        if (!navigator.geolocation) {
+          showToast('GPS not available on this device', 'err');
+          return;
+        }
+        gpsBtn.classList.add('is-locating');
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            gpsBtn.classList.remove('is-locating');
+            const lat = pos.coords.latitude;
+            const lng = pos.coords.longitude;
+            S.userPos.set({ lat, lng, acc: pos.coords.accuracy || 0 });
+            if (mapState.map) mapState.map.flyTo([lat, lng], Math.max(mapState.map.getZoom(), 15), { duration: 0.55 });
+            showToast('GPS location updated', 'ok');
+          },
+          () => {
+            gpsBtn.classList.remove('is-locating');
+            showToast('Could not read GPS location', 'err');
+          },
+          { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+        );
+      },
+    }, icon('compass'));
+    const legend = h('div', { class: 'map-legend', 'aria-hidden': 'true' },
+      h('span', { class: 'ml-item' }, h('i', { class: 'ml-dot tone-hike' }), 'Hike'),
+      h('span', { class: 'ml-item' }, h('i', { class: 'ml-dot tone-food' }), 'Food'),
+      h('span', { class: 'ml-item' }, h('i', { class: 'ml-dot tone-coffee' }), 'Coffee'),
+      h('span', { class: 'ml-item' }, h('i', { class: 'ml-dot tone-base' }), 'Base'));
+    mapPane.append(gpsBtn, legend);
+  }
+
+  effect(() => {
+    const pos = S.userPos();
+    if (!S.mapReady() || !mapState.map) return;
+    if (mapState.userMarker) {
+      mapState.map.removeLayer(mapState.userMarker);
+      mapState.userMarker = null;
+    }
+    if (!pos) return;
+    const dot = window.L.divIcon({
+      className: 'user-gps-host',
+      html: '<span class="user-gps-dot"></span>',
+      iconSize: [20, 20],
+      iconAnchor: [10, 10],
+    });
+    mapState.userMarker = window.L.marker([pos.lat, pos.lng], { icon: dot, zIndexOffset: 3000, interactive: false }).addTo(mapState.map);
   });
 
   // Selection only restyles pins.
@@ -259,6 +320,7 @@ export function viewMapCards() {
     const d = day();
     const all = dayStops();
     const mapped = shownStops().filter(hasCoords);
+    const pos = S.userPos();
     if (!c || !d) {
       reconcile(carousel, [], () => '', () => null, () => {});
       return;
@@ -281,7 +343,9 @@ export function viewMapCards() {
       (rec, stop) => {
         const idx = all.indexOf(stop);
         const key = stopKey(c.name, d.label, stop);
-        const sig = `${stopSignature(stop)}|${idx}`;
+        const distM = pos ? distanceMeters(pos.lat, pos.lng, stop.lat, stop.lng) : null;
+        const distLabel = Number.isFinite(distM) && distM < 50000 ? `${formatDistance(distM)} away` : '';
+        const sig = `${stopSignature(stop)}|${idx}|${distLabel}`;
         if (sig === rec.sig) return;
         rec.sig = sig;
         const mini = stopCardMini(stop, c.name);
@@ -291,7 +355,9 @@ export function viewMapCards() {
             mini.photo ? h('img', { src: mini.photo.url, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) : icon(tagIcon(stop.tag)),
             h('span', { class: 'map-card-num' }, String(idx + 1))),
           h('div', { class: 'map-card-text' },
-            h('span', { class: 'map-card-time' }, mini.t.start, mini.t.end ? `–${mini.t.end}` : '', mini.rating ? h('span', { class: 'map-card-rating' }, icon('star'), mini.rating.toFixed(1)) : null),
+            h('span', { class: 'map-card-time' }, mini.t.start, mini.t.end ? `–${mini.t.end}` : '',
+              mini.rating ? h('span', { class: 'map-card-rating' }, icon('star'), mini.rating.toFixed(1)) : null,
+              distLabel ? h('span', { class: 'map-card-dist' }, distLabel) : null),
             h('strong', { class: 'map-card-name' }, stop.name),
             mini.tip ? h('span', { class: 'map-card-tip' }, mini.tip) : null),
           h('div', { class: 'map-card-actions' },

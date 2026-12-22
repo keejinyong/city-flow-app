@@ -620,6 +620,53 @@ export function extractQuickBadges(stop) {
   return out.slice(0, 3);
 }
 
+export function stopDurationLabel(raw) {
+  const t = timeParts(raw);
+  if (!t.start || !t.end) return '';
+  const s = parseStartMinutes(t.start);
+  const e = parseStartMinutes(t.end);
+  if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s) return '';
+  const mins = e - s;
+  if (mins < 15 || mins > 18 * 60) return '';
+  return humanizeMins(mins);
+}
+
+export function extractPhones(text) {
+  const matches = String(text || '').match(/\+\d[\d\s()-]{8,18}\d/g) || [];
+  const seen = new Set();
+  const out = [];
+  matches.forEach((m) => {
+    const clean = m.trim();
+    const digits = clean.replace(/[^\d]/g, '');
+    if (digits.length >= 9 && !seen.has(digits)) {
+      seen.add(digits);
+      out.push({ display: clean, digits });
+    }
+  });
+  return out.slice(0, 2);
+}
+
+export function dayMappedKm(stops) {
+  if (!Array.isArray(stops)) return 0;
+  const pts = stops.filter(hasCoords);
+  let totalM = 0;
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const d = distanceMeters(pts[i].lat, pts[i].lng, pts[i + 1].lat, pts[i + 1].lng);
+    if (Number.isFinite(d) && d > 0 && d < 50000) totalM += d;
+  }
+  return totalM >= 200 ? Math.round((totalM / 1000) * 10) / 10 : 0;
+}
+
+export function formatDayPlanText(cityName, dayObj) {
+  if (!dayObj) return '';
+  const lines = [`${cityLabel(cityName)}: ${dayObj.label}`];
+  (dayObj.stops || []).forEach((s, i) => {
+    const tip = cleanQuickTip(s.quickTip);
+    lines.push(`${i + 1}. ${s.time ? `[${s.time}] ` : ''}${s.name}${s.done ? ' ✓' : ''}${tip ? ` - ${tip}` : ''}`);
+  });
+  return lines.join('\n');
+}
+
 export function timeParts(raw) {
   const s = String(raw || '').trim();
   const m = s.match(/(\d{1,2}:\d{2}\s*(?:am|pm)?)(?:\s*[-–]\s*(\d{1,2}:\d{2}\s*(?:am|pm)?))?/i);

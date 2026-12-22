@@ -114,7 +114,18 @@ export const S = {
   mapReady: signal(false),
   mapFocus: signal(null),
   markersVersion: signal(0),
+  hideDone: signal(false),
+  userPos: signal(null),
+  online: signal(typeof navigator === 'undefined' ? true : navigator.onLine !== false),
 };
+
+export function haptic(ms = 10) {
+  try {
+    if (navigator && typeof navigator.vibrate === 'function') navigator.vibrate(ms);
+  } catch (_err) {
+    // Vibration not supported
+  }
+}
 
 export const ui = {
   cityPickedByUser: false,
@@ -230,7 +241,7 @@ export const chips = computed(() => {
 export const activeFilter = computed(() => (chips().includes(S.filter()) ? S.filter() : 'All'));
 
 export const shownStops = computed(() => {
-  const stops = dayStops();
+  const stops = S.hideDone() ? dayStops().filter((s) => !s.done) : dayStops();
   const f = activeFilter();
   if (f === 'All') return stops;
   if (f === 'Must-See') return stops.filter((s) => s.tier === '#1 Must');

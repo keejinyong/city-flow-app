@@ -1067,6 +1067,170 @@ function registerServiceWorker() {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
 
+function wireQolFeatures() {
+  // #27 Refresh live clock immediately when unlocking phone or returning to tab
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      S.now.set(minuteNow());
+    }
+  });
+
+  // #18 Online/Offline status pill
+  const topbar = $('topbar');
+  let offlinePill = null;
+  const syncOnline = () => {
+    const isOn = navigator.onLine !== false;
+    S.online.set(isOn);
+    if (!isOn) {
+      if (!offlinePill && topbar) {
+        offlinePill = document.createElement('div');
+        offlinePill.className = 'offline-pill';
+        offlinePill.textContent = 'Offline · Saved copy';
+        topbar.appendChild(offlinePill);
+      }
+      if (offlinePill) offlinePill.hidden = false;
+    } else if (offlinePill) {
+      offlinePill.hidden = true;
+    }
+  };
+  window.addEventListener('online', () => {
+    syncOnline();
+    showToast('Back online', 'ok');
+  });
+  window.addEventListener('offline', () => {
+    syncOnline();
+    showToast('Offline · using saved copy', 'ok');
+  });
+  syncOnline();
+
+  // #26 Tap already-active bottom tab to scroll smoothly back to top
+  document.querySelectorAll('.nav-tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.classList.contains('active') && window.scrollY > 40) {
+        window.scrollTo({ top: 0, behavior: S.reducedMotion.peek() ? 'auto' : 'smooth' });
+      }
+    });
+  });
+
+  // #6 Pull-to-refresh at top of mobile timeline
+  let ptrStartY = 0;
+  let ptrArmed = false;
+  window.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 1 && window.scrollY <= 0 && !S.modal.peek() && !S.detailKey.peek()) {
+      ptrStartY = e.touches[0].clientY;
+      ptrArmed = true;
+    } else {
+      ptrArmed = false;
+    }
+  }, { passive: true });
+  window.addEventListener('touchend', (e) => {
+    if (!ptrArmed || !e.changedTouches.length) return;
+    ptrArmed = false;
+    const dy = e.changedTouches[0].clientY - ptrStartY;
+    if (dy > 88 && window.scrollY <= 0) {
+      const syncBtn = $('sync-btn');
+      if (syncBtn) syncBtn.click();
+    }
+  }, { passive: true });
+
+  // #5 Floating "Back to Now" pill when viewing Today and scrolled away
+  const nowFab = document.createElement('button');
+  nowFab.type = 'button';
+  nowFab.className = 'now-fab';
+  nowFab.hidden = true;
+  nowFab.textContent = 'Jump to Now';
+  nowFab.addEventListener('click', () => {
+    const l = live.peek();
+    const target = l && (l.current || l.next);
+    if (!target) return;
+    const node = document.querySelector(`.tl-item[data-key="${CSS.escape(target.key)}"]`);
+    if (node) node.scrollIntoView({ behavior: S.reducedMotion.peek() ? 'auto' : 'smooth', block: 'center' });
+  });
+  document.body.appendChild(nowFab);
+  const updateNowFab = () => {
+    const l = live.peek();
+    const target = l && (l.current || l.next);
+    const onPlan = S.tab.peek() === 'plan' || S.wide.peek();
+    if (!target || !onPlan || S.modal.peek() || S.detailKey.peek()) {
+      nowFab.hidden = true;
+      return;
+    }
+    const node = document.querySelector(`.tl-item[data-key="${CSS.escape(target.key)}"]`);
+    if (!node) {
+      nowFab.hidden = true;
+      return;
+    }
+    const r = node.getBoundingClientRect();
+    const offscreen = r.bottom < 80 || r.top > window.innerHeight - 90;
+    nowFab.textContent = l.current ? 'Back to Now' : 'Jump to Next';
+    nowFab.hidden = !offscreen;
+  };
+  window.addEventListener('scroll', updateNowFab, { passive: true });
+  effect(() => {
+    live();
+    S.tab();
+    S.detailKey();
+    S.modal();
+    requestAnimationFrame(updateNowFab);
+  });
+
+  // #22 Power-user keyboard shortcuts (iPad / desktop)
+  document.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const tag = (e.target && e.target.tagName) || '';
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(tag) || (e.target && e.target.isContentEditable)) return;
+    if (S.modal.peek()) return;
+    if (e.key === '[') { e.preventDefault(); actions.stepDay(-1); }
+    else if (e.key === ']') { e.preventDefault(); actions.stepDay(1); }
+    else if (e.key === 'j' && S.detailKey.peek()) { e.preventDefault(); actions.stepDetail(1); }
+    else if (e.key === 'k' && S.detailKey.peek()) { e.preventDefault(); actions.stepDetail(-1); }
+    else if (e.key === 'm') { e.preventDefault(); actions.setTab('map'); }
+    else if (e.key === 'g') { e.preventDefault(); actions.setTab('plan'); }
+    else if (e.key === 't') { e.preventDefault(); actions.jumpToToday(); }
+  });
+
+  // #21 Remember manually chosen city & day in sessionStorage across soft reloads
+  effect(() => {
+    const cIdx = activeCityIdx();
+    const dIdx = activeDayIdx();
+    if (ui.cityPickedByUser || ui.dayPickedByUser) {
+      try {
+        sessionStorage.setItem('cityflow_view_v1', JSON.stringify({ cIdx, dIdx }));
+      } catch (_err) {
+        // sessionStorage unavailable
+      }
+    }
+  });
+
+  // #24 + #30 Quick Theme Cycle + Shell v33 & Offline Health readout in Trip tab
+  const syncDetail = $('sync-detail-text');
+  if (syncDetail && syncDetail.parentElement && !document.getElementById('qol-shell-bar')) {
+    const themeOrder = ['auto', 'light', 'dark'];
+    const themeBtn = document.createElement('button');
+    themeBtn.type = 'button';
+    themeBtn.className = 'text-btn qol-theme-btn';
+    themeBtn.addEventListener('click', () => {
+      const cur = S.theme.peek();
+      const next = themeOrder[(themeOrder.indexOf(cur) + 1) % themeOrder.length];
+      S.theme.set(next);
+      showToast(`Theme: ${next}`, 'ok');
+    });
+    const shellMeta = document.createElement('span');
+    shellMeta.className = 'qol-shell-meta';
+    const bar = document.createElement('div');
+    bar.id = 'qol-shell-bar';
+    bar.className = 'qol-shell-bar';
+    bar.append(shellMeta, themeBtn);
+    syncDetail.parentElement.appendChild(bar);
+    effect(() => {
+      const th = S.theme();
+      const on = S.online();
+      themeBtn.textContent = `Theme: ${th.charAt(0).toUpperCase() + th.slice(1)}`;
+      shellMeta.textContent = `Shell v33 · ${on ? 'Online' : 'Offline ready'}`;
+    });
+  }
+}
+
 async function init() {
   loadStoredConfig();
   loadStoredBundleKey();
@@ -1093,6 +1257,7 @@ async function init() {
   viewConnectModal();
 
   wireEvents();
+  wireQolFeatures();
   wirePhotoLightbox();
   registerServiceWorker();
   if (isStandalonePwa() && navigator.storage && typeof navigator.storage.persist === 'function') {
@@ -1132,6 +1297,21 @@ async function init() {
         setSyncIndicator('demo', 'Demo');
       });
     }
+  }
+  // #21 Restore manually selected city/day from sessionStorage if valid
+  try {
+    const saved = JSON.parse(sessionStorage.getItem('cityflow_view_v1') || 'null');
+    const list = cities.peek();
+    if (saved && list[saved.cIdx] && (list[saved.cIdx].days || [])[saved.dIdx]) {
+      batch(() => {
+        ui.cityPickedByUser = true;
+        ui.dayPickedByUser = true;
+        S.cityIdx.set(saved.cIdx);
+        S.dayIdx.set(saved.dIdx);
+      });
+    }
+  } catch (_err) {
+    // ignore malformed sessionStorage
   }
   requestAnimationFrame(() => {
     syncTopbarHeightVar();
