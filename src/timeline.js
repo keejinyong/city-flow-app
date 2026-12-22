@@ -732,19 +732,34 @@ function buildHikePaceTracker(key, checkpoints, compact, isToday, nowMins, stopT
 
   const showNowPin = isToday && Number.isFinite(nowMins) && nowMins >= first.mins && nowMins <= last.mins;
 
-  let lastLabelPct = -100;
+  // Label priority: start/finish, then summit/cutoff, then the rest. A label is
+  // skipped when it would sit closer than minGap (% of rail width) to one
+  // already placed, so tight checkpoints never print on top of each other.
+  const minGap = compact ? 14 : 12;
+  const railPcts = checkpoints.map((cp) => pctOf(cp.mins));
+  const labelRank = (cp, i) => {
+    if (i === 0 || i === checkpoints.length - 1) return 0;
+    return cp.kind === 'cutoff' || cp.kind === 'summit' ? 1 : 2;
+  };
+  const labelOrder = checkpoints
+    .map((cp, i) => ({ i, rank: labelRank(cp, i) }))
+    .sort((a, b) => a.rank - b.rank || a.i - b.i);
+  const placedPcts = [];
+  const showLabel = new Array(checkpoints.length).fill(false);
+  labelOrder.forEach(({ i }) => {
+    if (placedPcts.every((q) => Math.abs(q - railPcts[i]) >= minGap)) {
+      showLabel[i] = true;
+      placedPcts.push(railPcts[i]);
+    }
+  });
   const railNodes = checkpoints.map((cp, i) => {
-    const p = pctOf(cp.mins);
+    const p = railPcts[i];
     const isChecked = typeof cpLog[cp.idx] === 'number';
-    const isEnd = i === 0 || i === checkpoints.length - 1;
-    const isKey = cp.kind === 'cutoff' || cp.kind === 'summit';
-    const canLabel = !compact || isEnd || (p - lastLabelPct >= 14 && (100 - p >= 11 || i === checkpoints.length - 1)) || (isKey && p - lastLabelPct >= 10);
-    if (canLabel) lastLabelPct = p;
     return h('span', {
       class: `pace-node kind-${cp.kind}${isChecked ? ' is-checked' : ''}`,
       style: `left:${p.toFixed(1)}%`,
       title: `${cp.time} ${cp.name} (${cp.dist}, ${cp.elev})`,
-    }, canLabel ? h('span', { class: 'pace-node-time' }, cp.time) : null);
+    }, showLabel[i] ? h('span', { class: 'pace-node-time' }, cp.time) : null);
   });
 
   const headRight = [
