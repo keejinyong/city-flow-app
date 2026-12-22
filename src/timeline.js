@@ -14,11 +14,12 @@ import {
 } from './store.js';
 import {
   safeHttpsUrl, buildGoogleMapsUrl, buildAppleMapsUrl, buildGoogleDirectionsUrl, placeUrl,
+  buildOrganicMapsPinUrl, buildOrganicMapsMultiPinUrl, buildOrganicMapsWalkUrl, buildCheckpointsGpx,
   distanceMeters, formatDistance, cleanQuickTip, parseStructuredPlaceDetails, detailsFor,
   getDayPeriod, dayTimeSpan, dayParts, tagIcon, tagTone, tierClass, extractQuickBadges,
   stopDurationLabel, extractPhones, dayMappedKm, formatDayPlanText,
   timeParts, hopMode, hopParts, MODE_WORD, MODE_TITLE, ratingValue, starsMeter, factIcon, cityLabel,
-  formatClock, plural, humanizeMins, firstPhotoOfDay, parseEditorialBlocks,
+  formatClock, plural, humanizeMins, firstPhotoOfDay, parseEditorialBlocks, computeHikeLegs, parseOrderItems,
 } from './format.js';
 import { buildWeatherCitiesUrl, buildMagicLinkUrl, buildPartnerShareUrl, isStandalonePwa } from './sync.js';
 
@@ -671,7 +672,7 @@ function paceToneForDelta(deltaMins) {
   return 'behind';
 }
 
-function buildHikePaceTracker(key, checkpoints, compact, isToday, nowMins) {
+function buildHikePaceTracker(key, checkpoints, compact, isToday, nowMins, stopTitle) {
   if (!Array.isArray(checkpoints) || checkpoints.length < 2) return null;
   const cpLog = (S.cpLogs()[key] || {});
   let lastLogged = null;
@@ -775,6 +776,99 @@ function buildHikePaceTracker(key, checkpoints, compact, isToday, nowMins) {
   ];
 
   if (!compact) {
+    const geoCps = checkpoints.filter((cp) => Number.isFinite(cp.lat) && Number.isFinite(cp.lng));
+    const legs = computeHikeLegs(checkpoints);
+
+    if (geoCps.length) {
+      const gpsOut = h('p', { class: 'pace-gps-status', hidden: true });
+      const uniquePins = [];
+      const seenCoord = new Set();
+      geoCps.forEach((cp) => {
+        const ck = `${cp.lat.toFixed(4)},${cp.lng.toFixed(4)}`;
+        if (!seenCoord.has(ck)) {
+          seenCoord.add(ck);
+          uniquePins.push({ lat: cp.lat, lng: cp.lng, name: `${cp.time} ${cp.name}` });
+        }
+      });
+      const multiOmUrl = buildOrganicMapsMultiPinUrl(uniquePins);
+      const exportGpx = () => {
+        const gpx = buildCheckpointsGpx(stopTitle || 'Hike Checkpoints', geoCps);
+        if (!gpx) return;
+        const slug = String(stopTitle || 'hike-checkpoints').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'hike';
+        const blob = new Blob([gpx], { type: 'application/gpx+xml' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${slug}.gpx`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        haptic(10);
+        showToast('Downloaded GPX: open in Organic Maps', 'ok');
+      };
+      const checkGps = () => {
+        if (!navigator.geolocation) {
+          showToast('GPS unavailable in this browser', 'err');
+          return;
+        }
+        haptic(8);
+        setText(gpsOut, 'Reading offline iPhone GPS...');
+        setHidden(gpsOut, false);
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            const here = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+            let nearest = geoCps[0];
+            let bestDist = Infinity;
+            geoCps.forEach((cp) => {
+              const d = distanceMeters(here, cp);
+              if (Number.isFinite(d) && d < bestDist) {
+                bestDist = d;
+                nearest = cp;
+              }
+            });
+            const nextUnchecked = geoCps.find((cp) => typeof cpLog[cp.idx] !== 'number') || nearest;
+            const toNext = distanceMeters(here, nextUnchecked);
+            const acc = Math.round(pos.coords.accuracy || 0);
+            setText(
+              gpsOut,
+              `Nearest: ${nearest.name} (${formatDistance(bestDist)}) · Next: ${nextUnchecked.name} (${formatDistance(toNext)}) · ±${acc}m`
+            );
+          },
+          () => {
+            setText(gpsOut, 'Could not get GPS fix. Allow Location for Safari in iOS Settings.');
+          },
+          { enableHighAccuracy: true, timeout: 10000, maximumAge: 15000 }
+        );
+      };
+
+      children.push(
+        h('div', { class: 'pace-tools' },
+          multiOmUrl ? h('a', { class: 'pace-tool-btn is-om', href: multiOmUrl }, icon('map'), 'Organic Maps pins') : null,
+          h('button', { class: 'pace-tool-btn', type: 'button', onClick: exportGpx }, icon('share'), 'Export GPX'),
+          h('button', { class: 'pace-tool-btn', type: 'button', onClick: checkGps }, icon('compass'), 'GPS check')),
+        gpsOut
+      );
+    }
+
+    if (legs.length) {
+      children.push(
+        h('div', { class: 'pace-legs' },
+          h('div', { class: 'pace-legs-head' },
+            h('span', {}, 'Calibrated walking speed by leg'),
+            h('span', {}, 'km/h · elev · time')),
+          ...legs.map((leg) => {
+            const pct = Math.max(16, Math.min(100, (leg.speedKmh / 4.2) * 100));
+            const elevStr = leg.elevDelta > 20 ? `+${leg.elevDelta}m` : leg.elevDelta < -20 ? `${leg.elevDelta}m` : 'flat';
+            return h('div', { class: 'pace-leg-row', title: `${leg.from} -> ${leg.to}: ${leg.distKm} km in ${humanizeMins(leg.dtMins)} (${leg.minPerKm} min/km)` },
+              h('span', { class: 'pace-leg-name' }, `-> ${leg.to}`),
+              h('span', { class: 'pace-leg-bar', 'aria-hidden': 'true' },
+                h('span', { class: `pace-leg-fill tone-${leg.tone}`, style: `width:${pct.toFixed(0)}%` })),
+              h('span', { class: 'pace-leg-val' }, `${leg.speedKmh} km/h · ${elevStr} · ${humanizeMins(leg.dtMins)}`));
+          }))
+      );
+    }
+
     children.push(
       h('ul', { class: 'pace-cp-list' }, checkpoints.map((cp) => {
         const isChecked = typeof cpLog[cp.idx] === 'number';
@@ -798,7 +892,10 @@ function buildHikePaceTracker(key, checkpoints, compact, isToday, nowMins) {
         }
         const kindTag = CP_KIND_LABEL[cp.kind];
         const metaLine = [cp.dist, cp.elev, cp.note].filter(Boolean).join(' · ');
-        return h('li', {},
+        const omHref = Number.isFinite(cp.lat) && Number.isFinite(cp.lng)
+          ? buildOrganicMapsPinUrl(cp.lat, cp.lng, `${cp.time} ${cp.name}`)
+          : '';
+        return h('li', { class: 'pace-cp-item' },
           h('button', {
             class: `pace-cp-btn kind-${cp.kind}${isChecked ? ' is-checked' : ''}`,
             type: 'button',
@@ -818,7 +915,15 @@ function buildHikePaceTracker(key, checkpoints, compact, isToday, nowMins) {
             metaLine ? h('span', { class: 'pace-cp-meta' }, metaLine) : null),
           h('span', { class: 'pace-cp-times' },
             h('span', { class: 'pace-cp-plan' }, cp.time),
-            h('span', { class: `pace-cp-delta tone-${subTone}` }, subText))));
+            h('span', { class: `pace-cp-delta tone-${subTone}` }, subText))),
+          omHref
+            ? h('a', {
+              class: 'pace-cp-om',
+              href: omHref,
+              title: `Open ${cp.name} in Organic Maps`,
+              'aria-label': `Open ${cp.name} in Organic Maps`,
+            }, icon('pin'))
+            : null);
       }))
     );
   }
@@ -866,11 +971,13 @@ function buildStopDetailContent(p) {
 
   // Hick's Law action bar: ONE primary CTA + quiet secondary links (no duplicate Done controls)
   const appleHref = safeHttpsUrl(stop.appleMapsUrl) || buildAppleMapsUrl(stop.name, cityName, stop.lat, stop.lng);
+  const omHref = hasCoords(stop) ? buildOrganicMapsPinUrl(stop.lat, stop.lng, stop.name) : '';
   parts.push(h('div', { class: 'detail-actions' },
     externalLink('btn btn-primary detail-cta', buildGoogleDirectionsUrl(null, stop, cityName, ''), [icon('directions'), h('span', {}, 'Get directions')]),
     h('div', { class: 'detail-utils' },
       externalLink('detail-util-btn', placeUrl(stop, cityName), [icon('pin'), h('span', {}, 'Google')]),
       externalLink('detail-util-btn', appleHref, [icon('nav'), h('span', {}, 'Apple')]),
+      omHref ? h('a', { class: 'detail-util-btn', href: omHref }, icon('compass'), h('span', {}, 'Organic')) : null,
       hasCoords(stop)
         ? h('button', {
           class: 'detail-util-btn',
@@ -894,7 +1001,7 @@ function buildStopDetailContent(p) {
   const nowDate = S.now();
   const detailNowHour = detailIsToday ? nowDate.getHours() : null;
   const detailNowMins = detailIsToday ? nowDate.getHours() * 60 + nowDate.getMinutes() : null;
-  const paceEl = buildHikePaceTracker(key, details.checkpoints, false, detailIsToday, detailNowMins);
+  const paceEl = buildHikePaceTracker(key, details.checkpoints, false, detailIsToday, detailNowMins, stop.name);
   if (paceEl) parts.push(paceEl);
   const rainEl = buildRainStrip(details.rainTimeline, false, detailNowHour);
   if (rainEl) parts.push(rainEl);
@@ -981,9 +1088,35 @@ function buildStopDetailContent(p) {
   };
 
   if (details.orderText) {
+    const isOrderBlock = /^what to order$/i.test(details.orderTitle);
+    const parsedOrder = isOrderBlock ? parseOrderItems(details.orderText) : null;
+    let bodyNode;
+    if (parsedOrder && parsedOrder.items.length >= 2) {
+      const topDishIdx = parsedOrder.items.findIndex((it) => it.kind !== 'skip');
+      bodyNode = h('div', { class: 'ed-body' },
+        h('div', { class: 'order-grid' }, parsedOrder.items.map((it, idx) => {
+          const isSkip = it.kind === 'skip';
+          const isTop = !isSkip && idx === topDishIdx;
+          return h('div', { class: `order-card${isTop ? ' is-top' : ''}${isSkip ? ' is-skip' : ''}` },
+            h('div', { class: 'order-card-head' },
+              h('span', { class: 'order-card-name' }, it.name),
+              isSkip
+                ? h('span', { class: 'order-badge is-skip' }, 'Skip')
+                : isTop
+                  ? h('span', { class: 'order-badge is-top' }, 'Pick')
+                  : null),
+            it.price ? h('span', { class: 'order-card-price' }, it.price) : null,
+            it.why ? h('p', { class: 'order-card-why' }, it.why) : null);
+        })),
+        parsedOrder.notes.length
+          ? h('p', { class: 'order-tip' }, parsedOrder.notes.join(' '))
+          : null);
+    } else {
+      bodyNode = renderEditorialBody(details.orderText, 'note-copy');
+    }
     parts.push(h('div', { class: 'note-block tone-order' },
       h('div', { class: 'note-head' }, icon(/look|see/i.test(details.orderTitle) ? 'eye' : 'utensils'), details.orderTitle),
-      renderEditorialBody(details.orderText, 'note-copy')));
+      bodyNode));
   }
 
   if (details.communityText) {
@@ -1307,11 +1440,25 @@ function updateHopRow(rec, item) {
   rec.line.setAttribute('aria-label', `${rec.line.textContent.trim()}${item.to ? ` to ${item.to.name}` : ''}. Show route`);
   setText(rec.desc, hp.desc);
   setHidden(rec.desc, !hp.desc);
+  const oldActions = rec.more.querySelector('.hop-actions');
+  if (oldActions) oldActions.remove();
   const oldLink = rec.more.querySelector('.hop-dir');
   if (oldLink) oldLink.remove();
-  if (dir) {
-    const link = externalLink('hop-dir', dir, [icon('directions'), h('span', {}, item.to ? `Directions to ${item.to.name.split(':')[0]}` : 'Directions')]);
-    rec.more.appendChild(link);
+  const omWalk = item.to && hasCoords(item.to)
+    ? buildOrganicMapsWalkUrl(
+      item.to.lat,
+      item.to.lng,
+      item.to.name,
+      item.from && hasCoords(item.from) ? item.from.lat : null,
+      item.from && hasCoords(item.from) ? item.from.lng : null,
+      item.from ? item.from.name : ''
+    )
+    : '';
+  if (dir || omWalk) {
+    const actions = h('div', { class: 'hop-actions' },
+      dir ? externalLink('hop-dir', dir, [icon('directions'), h('span', {}, item.to ? `Directions to ${item.to.name.split(':')[0]}` : 'Directions')]) : null,
+      omWalk ? h('a', { class: 'hop-dir is-om', href: omWalk }, icon('compass'), h('span', {}, 'Organic walk')) : null);
+    rec.more.appendChild(actions);
   }
 }
 
