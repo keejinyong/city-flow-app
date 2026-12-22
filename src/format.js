@@ -279,6 +279,42 @@ export function parseRainTimeline(raw) {
     .filter(Boolean);
 }
 
+export function parseCloudTimeline(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return [];
+  return text
+    .split(/\s*\|\s*/)
+    .map((part) => {
+      const bits = part.split(':').map((b) => b.trim());
+      if (bits.length < 2) return null;
+      const rangeRaw = bits[0];
+      const pctMatch = bits[1].match(/(\d{1,3})/);
+      if (!pctMatch) return null;
+      const pct = Math.max(0, Math.min(100, Number(pctMatch[1])));
+      const detail = bits.slice(2).join(':').trim();
+      const rm = rangeRaw.match(/^(\d{1,2})(?::\d{2})?\s*[-–]\s*(\d{1,2})(?::\d{2})?$/);
+      const startHour = rm ? Number(rm[1]) : null;
+      const endHour = rm ? Number(rm[2]) : null;
+      const spanHours = Number.isFinite(startHour) && Number.isFinite(endHour) && endHour > startHour
+        ? endHour - startHour
+        : 3;
+      const band = pct <= 35 ? 'clear' : pct <= 55 ? 'partly' : pct <= 80 ? 'cloudy' : 'overcast';
+      const range = rm
+        ? `${String(startHour).padStart(2, '0')}–${String(endHour).padStart(2, '0')}`
+        : rangeRaw;
+      return {
+        range,
+        startHour,
+        endHour,
+        spanHours,
+        pct,
+        band,
+        detail,
+      };
+    })
+    .filter(Boolean);
+}
+
 export function parseStructuredPlaceDetails(stop, cityName) {
   const raw = CityAlternatives.mainNotes(stop.fullNotes).trim();
   const result = {
@@ -289,7 +325,7 @@ export function parseStructuredPlaceDetails(stop, cityName) {
     orderText: '',
     communityText: '',
     gettingHere: '',
-    rainTimeline: null, // { segments: [...], dryBag: '' }
+    rainTimeline: null, // { segments: [...], dryBag: '', cloudSegments: [...], peakView: '' }
     subStops: [],
     photos: [],
     logistics: '',
@@ -299,7 +335,7 @@ export function parseStructuredPlaceDetails(stop, cityName) {
 
   const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const hasLabeledLines = lines.some((l) =>
-    /^(Google|Reviews|Address|Hours|Cutoff|Cost|Tax|Heads up|What to order|What to look for|Must see|Community|Getting here|Logistics|Stops|Photos|Rain timeline|Dry bag):/i.test(l)
+    /^(Google|Reviews|Address|Hours|Cutoff|Cost|Tax|Heads up|What to order|What to look for|Must see|Community|Getting here|Logistics|Stops|Photos|Rain timeline|Dry bag|Cloud timeline|Peak view):/i.test(l)
   );
 
   if (hasLabeledLines) {
@@ -403,12 +439,21 @@ export function parseStructuredPlaceDetails(stop, cityName) {
       } else if ((m = line.match(/^Rain timeline:\s*(.+)$/i))) {
         const segments = parseRainTimeline(m[1].trim());
         if (segments.length) {
-          if (!result.rainTimeline) result.rainTimeline = { segments: [], dryBag: '' };
+          if (!result.rainTimeline) result.rainTimeline = { segments: [], dryBag: '', cloudSegments: [], peakView: '' };
           result.rainTimeline.segments = segments;
         }
       } else if ((m = line.match(/^Dry bag:\s*(.+)$/i))) {
-        if (!result.rainTimeline) result.rainTimeline = { segments: [], dryBag: '' };
+        if (!result.rainTimeline) result.rainTimeline = { segments: [], dryBag: '', cloudSegments: [], peakView: '' };
         result.rainTimeline.dryBag = m[1].trim();
+      } else if ((m = line.match(/^Cloud timeline:\s*(.+)$/i))) {
+        const cloudSegments = parseCloudTimeline(m[1].trim());
+        if (cloudSegments.length) {
+          if (!result.rainTimeline) result.rainTimeline = { segments: [], dryBag: '', cloudSegments: [], peakView: '' };
+          result.rainTimeline.cloudSegments = cloudSegments;
+        }
+      } else if ((m = line.match(/^Peak view:\s*(.+)$/i))) {
+        if (!result.rainTimeline) result.rainTimeline = { segments: [], dryBag: '', cloudSegments: [], peakView: '' };
+        result.rainTimeline.peakView = m[1].trim();
       } else if ((m = line.match(/^Logistics:\s*(.+)$/i))) {
         extraNotes.push(m[1].trim());
       } else {
