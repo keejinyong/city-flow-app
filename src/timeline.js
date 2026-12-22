@@ -498,7 +498,8 @@ function buildRainStrip(rain, compact) {
   if (!rain) return null;
   const hasRain = Array.isArray(rain.segments) && rain.segments.length > 0;
   const hasCloud = Array.isArray(rain.cloudSegments) && rain.cloudSegments.length > 0;
-  if (!hasRain && !hasCloud) return null;
+  const hasTemp = Array.isArray(rain.tempSegments) && rain.tempSegments.length > 0;
+  if (!hasRain && !hasCloud && !hasTemp) return null;
 
   const blocks = [];
 
@@ -529,7 +530,7 @@ function buildRainStrip(rain, compact) {
   if (hasCloud) {
     const hasGoodWindow = rain.cloudSegments.some((s) => s.pct <= 55);
     blocks.push(
-      h('div', { class: `rain-strip-head${hasRain ? ' is-subhead' : ''}` },
+      h('div', { class: `rain-strip-head${blocks.length ? ' is-subhead' : ''}` },
         h('span', { class: 'rain-strip-title' }, 'Cloud & peak view'),
         rain.peakView
           ? h('span', { class: `cloud-view-pill${hasGoodWindow ? ' is-good' : ' is-veiled'}` }, rain.peakView)
@@ -543,6 +544,30 @@ function buildRainStrip(rain, compact) {
       h('div', { class: 'rain-ticks' },
         rain.cloudSegments.map((s) => h('span', {
           class: `rain-tick cloud-${s.band}`,
+          style: `flex:${s.spanHours} 1 0`,
+        },
+        h('span', { class: 'rain-tick-hr' }, s.range),
+        !compact && s.detail ? h('span', { class: 'rain-tick-mm' }, s.detail) : null)))
+    );
+  }
+
+  if (hasTemp) {
+    const isCold = rain.tempSegments.some((s) => s.tempC <= 6);
+    blocks.push(
+      h('div', { class: `rain-strip-head${blocks.length ? ' is-subhead' : ''}` },
+        h('span', { class: 'rain-strip-title' }, 'Temp & layers'),
+        rain.layers
+          ? h('span', { class: `temp-layers-pill${isCold ? ' is-cold' : ' is-mild'}` }, rain.layers)
+          : null),
+      h('div', { class: 'rain-bar temp-bar', role: 'img', 'aria-label': rain.tempSegments.map((s) => `${s.range} ${s.tempC}C${s.detail ? ` (${s.detail})` : ''}`).join(', ') },
+        rain.tempSegments.map((s) => h('span', {
+          class: `rain-seg temp-${s.band}`,
+          style: `flex:${s.spanHours} 1 0`,
+          title: `${s.range}: ${s.tempC}°C${s.detail ? ` (${s.detail})` : ''}`,
+        }, h('span', { class: 'rain-seg-lbl' }, `${s.tempC}°C`)))),
+      h('div', { class: 'rain-ticks' },
+        rain.tempSegments.map((s) => h('span', {
+          class: `rain-tick temp-${s.band}`,
           style: `flex:${s.spanHours} 1 0`,
         },
         h('span', { class: 'rain-tick-hr' }, s.range),
