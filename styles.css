@@ -4068,6 +4068,216 @@ button, a, .stop-card, .chip, .day-tile, .nav-tab, .map-card {
   color: var(--ink-2);
 }
 
+/* ---------- v36 Organic Maps, Walking Speed Bars & Visual Dish Cards ---------- */
+
+.pace-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pace-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-block-size: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.74rem;
+  font-weight: 650;
+  text-decoration: none;
+  cursor: pointer;
+}
+.pace-tool-btn.is-om {
+  border-color: color-mix(in oklab, var(--good) 45%, transparent);
+  background: var(--good-soft);
+  color: var(--good);
+}
+.pace-tool-btn .i { width: 13px; height: 13px; }
+.pace-gps-status {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.pace-legs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.pace-legs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.pace-leg-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(56px, 0.9fr) auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.75rem;
+}
+.pace-leg-name {
+  color: var(--ink);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pace-leg-bar {
+  position: relative;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.pace-leg-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: var(--good);
+}
+.pace-leg-fill.tone-steady { background: #C27B2B; }
+.pace-leg-fill.tone-steep { background: var(--accent); }
+.pace-leg-val {
+  font-size: 0.72rem;
+  font-weight: 650;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pace-cp-item {
+  display: flex;
+  align-items: stretch;
+  gap: 5px;
+}
+.pace-cp-item .pace-cp-btn { flex: 1; min-width: 0; }
+.pace-cp-om {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  flex: 0 0 34px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--good);
+  text-decoration: none;
+}
+.pace-cp-om .i { width: 15px; height: 15px; }
+
+.order-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 8px;
+}
+.order-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 11px;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.order-card.is-top {
+  border-color: color-mix(in oklab, var(--accent) 36%, transparent);
+}
+.order-card.is-skip {
+  background: var(--cutoff-soft);
+  border-color: color-mix(in oklab, var(--cutoff) 28%, transparent);
+  opacity: 0.92;
+}
+.order-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+.order-card-name {
+  font-size: 0.86rem;
+  font-weight: 700;
+  line-height: 1.32;
+  color: var(--ink);
+}
+.order-card.is-skip .order-card-name {
+  color: var(--cutoff-ink);
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+}
+.order-badge {
+  flex: 0 0 auto;
+  font-size: 9.5px;
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 6px;
+  border-radius: 999px;
+}
+.order-badge.is-top {
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+  color: var(--accent-ink);
+}
+.order-badge.is-skip {
+  background: rgba(180, 44, 34, 0.14);
+  color: var(--cutoff-ink);
+}
+.order-card-price {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--good);
+  font-variant-numeric: tabular-nums;
+}
+.order-card-why {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.42;
+  color: var(--ink-2);
+}
+.order-tip {
+  margin: 6px 0 0;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+  font-size: 0.8rem;
+  line-height: 1.46;
+  color: var(--ink-2);
+}
+.hop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.hop-dir.is-om {
+  border-color: color-mix(in oklab, var(--good) 40%, transparent);
+  color: var(--good);
+}
+[data-theme="dark"] .pace-tool-btn.is-om { background: rgba(63, 185, 128, 0.15); color: #7AD9AA; }
+[data-theme="dark"] .pace-cp-om { color: #7AD9AA; }
+[data-theme="dark"] .order-card-price { color: #7AD9AA; }
+[data-theme="dark"] .hop-dir.is-om { color: #7AD9AA; }
+
 /* ---------- High Contrast Mode ---------- */
 
 @media (forced-colors: active) {

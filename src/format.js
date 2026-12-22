@@ -30,6 +30,59 @@ export function buildAppleMapsUrl(name, city, lat, lng) {
   return 'https://maps.apple.com/?q=' + encodeURIComponent([clean, city || ''].join(' ').trim());
 }
 
+export function buildOrganicMapsPinUrl(lat, lng, name) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return '';
+  const n = encodeURIComponent(String(name || 'Pin').trim());
+  return `om://map?v=1&ll=${lat.toFixed(5)},${lng.toFixed(5)}&n=${n}&appname=City%20Flow`;
+}
+
+export function buildOrganicMapsMultiPinUrl(points) {
+  const valid = (points || []).filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng));
+  if (!valid.length) return '';
+  const parts = ['v=1'];
+  valid.forEach((p) => {
+    parts.push(`ll=${p.lat.toFixed(5)},${p.lng.toFixed(5)}`);
+    parts.push(`n=${encodeURIComponent(String(p.name || 'Pin').trim())}`);
+  });
+  parts.push('appname=City%20Flow');
+  return `om://map?${parts.join('&')}`;
+}
+
+export function buildOrganicMapsWalkUrl(destLat, destLng, destName, originLat, originLng, originName) {
+  if (!Number.isFinite(destLat) || !Number.isFinite(destLng)) return '';
+  const params = [];
+  if (Number.isFinite(originLat) && Number.isFinite(originLng)) {
+    params.push(`origin=${originLat.toFixed(5)},${originLng.toFixed(5)}`);
+    if (originName) params.push(`origin_name=${encodeURIComponent(String(originName).trim())}`);
+  } else {
+    params.push('origin=currentLocation');
+  }
+  params.push(`destination=${destLat.toFixed(5)},${destLng.toFixed(5)}`);
+  params.push(`destination_name=${encodeURIComponent(String(destName || 'Destination').trim())}`);
+  params.push('mode=walk');
+  return `om://v2/dir?${params.join('&')}`;
+}
+
+function xmlEscape(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export function buildCheckpointsGpx(title, checkpoints) {
+  const valid = (checkpoints || []).filter((cp) => Number.isFinite(cp.lat) && Number.isFinite(cp.lng));
+  if (!valid.length) return '';
+  const wpts = valid.map((cp) => {
+    const eleM = String(cp.elev || '').replace(/,/g, '').match(/(-?\d+(?:\.\d+)?)/);
+    const eleTag = eleM ? `<ele>${eleM[1]}</ele>` : '';
+    const desc = [cp.time, cp.dist, cp.elev, cp.note].filter(Boolean).join(' · ');
+    return `  <wpt lat="${cp.lat.toFixed(5)}" lon="${cp.lng.toFixed(5)}">${eleTag}<name>${xmlEscape(`${cp.time} ${cp.name}`)}</name><desc>${xmlEscape(desc)}</desc></wpt>`;
+  }).join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="City Flow PWA" xmlns="http://www.topografix.com/GPX/1/1">\n  <metadata><name>${xmlEscape(title || 'Hike Checkpoints')}</name></metadata>\n${wpts}\n</gpx>\n`;
+}
+
 
 export function parseOptionalCoord(raw, min, max) {
   const s = String(raw ?? '').trim();
@@ -368,9 +421,68 @@ export function parseCheckpoints(raw) {
       const kindRaw = (parts[4] || 'waypoint').toLowerCase();
       const kind = ['start', 'bailout', 'water', 'summit', 'cutoff', 'finish'].includes(kindRaw) ? kindRaw : 'waypoint';
       const note = parts[5] || '';
-      return { idx, time, mins, dist, elev, name, kind, note };
+      let lat = null;
+      let lng = null;
+      if (parts[6]) {
+        const cm = parts[6].match(/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+        if (cm) {
+          const la = Number(cm[1]);
+          const lo = Number(cm[2]);
+          if (Number.isFinite(la) && Number.isFinite(lo) && Math.abs(la) <= 90 && Math.abs(lo) <= 180) {
+            lat = la;
+            lng = lo;
+          }
+        }
+      }
+      const kmM = String(dist || '').replace(/,/g, '').match(/(\d+(?:\.\d+)?)/);
+      const distKm = kmM ? Number(kmM[1]) : null;
+      const elM = String(elev || '').replace(/,/g, '').match(/(-?\d+(?:\.\d+)?)/);
+      const elevM = elM ? Number(elM[1]) : null;
+      return { idx, time, mins, dist, distKm, elev, elevM, name, kind, note, lat, lng };
     })
     .filter(Boolean);
+}
+
+export function computeHikeLegs(checkpoints) {
+  if (!Array.isArray(checkpoints) || checkpoints.length < 2) return [];
+  const legs = [];
+  for (let i = 1; i < checkpoints.length; i += 1) {
+    const a = checkpoints[i - 1];
+    const b = checkpoints[i];
+    const dtMins = b.mins - a.mins;
+    const dKm = Number.isFinite(a.distKm) && Number.isFinite(b.distKm) ? b.distKm - a.distKm : 0;
+    if (dtMins <= 0 || dKm <= 0.15) continue;
+    const speedKmh = dKm / (dtMins / 60);
+    const minPerKm = dtMins / dKm;
+    const elevDelta = Number.isFinite(a.elevM) && Number.isFinite(b.elevM) ? b.elevM - a.elevM : 0;
+    let tone = 'cruise';
+    let effort = 'Steady';
+    if (elevDelta >= 220 && speedKmh < 1.8) {
+      tone = 'steep';
+      effort = 'Steep climb';
+    } else if (elevDelta <= -220 && speedKmh < 2.0) {
+      tone = 'steep';
+      effort = 'Steep descent';
+    } else if (speedKmh < 2.55) {
+      tone = 'steady';
+      effort = elevDelta >= 100 ? 'Climb' : elevDelta <= -100 ? 'Descent' : 'Rolling';
+    } else {
+      tone = 'cruise';
+      effort = elevDelta <= -100 ? 'Easy down' : 'Cruise';
+    }
+    legs.push({
+      from: a.name,
+      to: b.name,
+      distKm: Number(dKm.toFixed(1)),
+      dtMins,
+      elevDelta,
+      speedKmh: Number(speedKmh.toFixed(1)),
+      minPerKm: Math.round(minPerKm),
+      tone,
+      effort,
+    });
+  }
+  return legs;
 }
 
 export function parseStructuredPlaceDetails(stop, cityName) {
@@ -874,4 +986,125 @@ export function parseEditorialBlocks(raw) {
 
   return { kind: 'prose', text };
 }
+
+function splitTopLevelItems(str) {
+  const out = [];
+  let buf = '';
+  let depth = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')' && depth > 0) depth -= 1;
+    if (depth === 0 && (ch === ';' || ch === ',')) {
+      if (buf.trim()) out.push(buf.trim());
+      buf = '';
+      continue;
+    }
+    buf += ch;
+  }
+  if (buf.trim()) out.push(buf.trim());
+  // Also split trailing " and " or " plus " inside long chunks when not inside parens
+  const expanded = [];
+  out.forEach((chunk) => {
+    const clean = chunk.replace(/^(?:and|plus|or)\s+/i, '').trim();
+    if (!clean) return;
+    if (!clean.includes('(') && clean.length > 34 && /\s+(?:and|plus)\s+/i.test(clean)) {
+      const sub = clean.split(/\s+(?:and|plus)\s+/i).map((x) => x.trim()).filter(Boolean);
+      if (sub.length === 2 && sub[0].split(/\s+/).length >= 2 && sub[1].split(/\s+/).length >= 2) {
+        expanded.push(sub[0], sub[1]);
+        return;
+      }
+    }
+    expanded.push(clean);
+  });
+  return expanded;
+}
+
+const PRICE_INLINE_RE = /\b(?:CLP|ARS|BOB|PEN|USD|SGD)\s*[\d.,]+(?:\s*[-–]\s*[\d.,]+)?|\b(?:US\$|S\$)\s*[\d.,]+(?:\s*[-–]\s*[\d.,]+)?/i;
+
+export function parseOrderItems(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  // Let numbered walks ("1) ... 2) ...") use the numbered editorial step layout
+  if (/(?:^|\s)1\)\s+/.test(text) && /(?:^|\s)2\)\s+/.test(text)) return null;
+
+  const sentences = splitSentencesSafe(text);
+  if (!sentences.length) return null;
+
+  const dishSentences = [];
+  const tipNotes = [];
+
+  sentences.forEach((sent, idx) => {
+    const isMetaNote = idx > 0 && /^(?:Worth knowing|Buy |Grab |Pop into|Add |Skip the |If |Ask |Book |Order |Full |Note:|Pair |Keep |Save |Check )/i.test(sent);
+    if (isMetaNote) tipNotes.push(sent);
+    else if (idx === 0 || (sent.includes(',') && sent.length < 220)) dishSentences.push(sent);
+    else tipNotes.push(sent);
+  });
+
+  const rawClauses = dishSentences.flatMap((s) => splitTopLevelItems(s.replace(/\.$/, '')));
+  if (rawClauses.length < 2 && !tipNotes.length) return null;
+
+  const items = [];
+  rawClauses.forEach((clause) => {
+    let working = clause.trim();
+    if (!working) return;
+
+    // Extract inline skip caveat from parentheses like "(skip the evening stuffed eggplant)"
+    const parenSkipM = working.match(/\(\s*(skip\s+[^)]+)\s*\)/i);
+    if (parenSkipM) {
+      working = working.replace(parenSkipM[0], '').replace(/\s{2,}/g, ' ').trim();
+      const skipBody = parenSkipM[1].replace(/^skip\s+(?:the\s+)?/i, '').trim();
+      if (skipBody) {
+        items.push({ name: skipBody.charAt(0).toUpperCase() + skipBody.slice(1), why: 'Better skipped here', price: '', kind: 'skip' });
+      }
+    }
+
+    let kind = 'dish';
+    if (/^skip\b/i.test(working)) {
+      kind = 'skip';
+      working = working.replace(/^skip\s+(?:the\s+)?/i, '').trim();
+    }
+
+    let price = '';
+    const pm = working.match(PRICE_INLINE_RE);
+    if (pm) {
+      price = pm[0].trim();
+      working = working.replace(pm[0], '').replace(/\(\s*\)/g, '').replace(/\s{2,}/g, ' ').trim();
+    }
+
+    let name = working;
+    let why = '';
+
+    // Split "Item: why" or "Item (why)" or "Item for/with why"
+    const colonM = working.match(/^([^:]{2,48}):\s+(.+)$/);
+    const parenM = !colonM ? working.match(/^([^(]{2,64}?)\s*\(([^)]{3,})\)(.*)$/) : null;
+    if (colonM) {
+      name = colonM[1].trim();
+      why = colonM[2].trim();
+    } else if (parenM) {
+      name = `${parenM[1].trim()}${parenM[3] ? ` ${parenM[3].trim()}` : ''}`.trim();
+      why = parenM[2].trim();
+    } else {
+      const splitM = working.match(/^(.{3,46}?)\s+(for\s+.+|if\s+.+|so\s+.+|to\s+.+|at\s+.+)$/i);
+      if (splitM && splitM[2].length >= 10) {
+        name = splitM[1].trim();
+        why = splitM[2].trim();
+      }
+    }
+
+    name = name.replace(/^(?:a|an|the)\s+/i, '').replace(/[,;:.]+$/, '').trim();
+    if (!name) return;
+    name = name.charAt(0).toUpperCase() + name.slice(1);
+    if (why) why = why.charAt(0).toUpperCase() + why.slice(1);
+
+    // Move skip items to the end
+    items.push({ name, why, price, kind });
+  });
+
+  if (!items.length) return null;
+  // Sort dishes first, skips last
+  items.sort((a, b) => (a.kind === 'skip' ? 1 : 0) - (b.kind === 'skip' ? 1 : 0));
+  return { items, notes: tipNotes };
+}
+
 
