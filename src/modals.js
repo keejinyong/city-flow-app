@@ -574,6 +574,17 @@ export function viewSearchModal() {
       ? `Showing top ${shown.length} of ${matches.length} matches`
       : (matches.length === 1 ? '1 match' : `${matches.length} matches`));
 
+    const tokens = trimmed.split(/\s+/).filter((tk) => tk.length >= 2);
+    const hl = (text) => {
+      const s = String(text || '');
+      if (!tokens.length || !s) return [s];
+      const escaped = tokens.map((tk) => tk.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+      const re = new RegExp(`(${escaped.join('|')})`, 'gi');
+      return s.split(re).filter(Boolean).map((part) =>
+        re.test(part) ? h('mark', { class: 'search-hl' }, part) : part
+      );
+    };
+
     fill(listEl, ...shown.map((item) =>
       h('li', {},
         h('button', {
@@ -595,8 +606,8 @@ export function viewSearchModal() {
             h('strong', {}, item.cityName),
             item.dayShort ? ` · ${item.dayShort}` : '',
             item.time ? ` · ${item.time}` : ''),
-          h('span', { class: 'search-result-name' }, item.name),
-          item.tip ? h('span', { class: 'search-result-tip' }, item.tip) : null),
+          h('span', { class: 'search-result-name' }, ...hl(item.name)),
+          item.tip ? h('span', { class: 'search-result-tip' }, ...hl(item.tip)) : null),
         icon('chevron-right', 'place-result-chevron')))));
   });
 }
