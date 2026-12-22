@@ -202,6 +202,8 @@ html {
   -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
+  overflow-x: clip;
+  overscroll-behavior-x: none;
   background: var(--bg);
   color: var(--ink);
   scroll-padding-top: calc(var(--topbar-h) + 12px);
@@ -1632,8 +1634,9 @@ body[data-tab="info"] .pane-info { display: flex; }
 }
 .detail-utils {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
 }
 .detail-util-btn {
   flex: 1 1 auto;

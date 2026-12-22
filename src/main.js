@@ -1226,7 +1226,7 @@ function wireQolFeatures() {
       const th = S.theme();
       const on = S.online();
       themeBtn.textContent = `Appearance: ${th.charAt(0).toUpperCase() + th.slice(1)}`;
-      shellMeta.textContent = `Version 37 · ${on ? 'Online' : 'Works offline'}`;
+      shellMeta.textContent = `Version 38 · ${on ? 'Online' : 'Works offline'}`;
     });
   }
 }

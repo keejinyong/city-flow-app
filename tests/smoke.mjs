@@ -671,9 +671,33 @@ async function run() {
       assert.equal(hasOverflow, false, `Expected no horizontal overflow on ${tab} tab`);
     }
 
+    // Stop detail sheet must fit the phone width: the Google / Apple / Organic / On map / Done
+    // action row wraps instead of making the sheet pan sideways.
+    await evalJs(`document.querySelector('.nav-tab[data-target="plan"]').click()`);
+    await waitFor(`document.body.dataset.tab === 'plan'`);
+    await evalJs(`document.querySelector('.tl-item .stop-main').click()`);
+    await waitFor(`document.getElementById('stop-detail-drawer')?.dataset.open === 'true'`);
+    const detailFit = await evalJs(`(() => {
+      const sc = document.getElementById('detail-scroll');
+      const utils = sc.querySelector('.detail-utils');
+      const btns = Array.from(utils.querySelectorAll('.detail-util-btn'));
+      const vw = window.innerWidth;
+      return {
+        btnCount: btns.length,
+        scrollW: sc.scrollWidth,
+        clientW: sc.clientWidth,
+        offscreen: btns.filter((b) => b.getBoundingClientRect().right > vw + 0.5).map((b) => b.textContent.trim()),
+      };
+    })()`);
+    assert.ok(detailFit.btnCount >= 5, `Expected >=5 detail action pills (incl. Organic), got ${detailFit.btnCount}`);
+    assert.deepEqual(detailFit.offscreen, [], `Detail action pills spill off-screen: ${detailFit.offscreen}`);
+    assert.ok(detailFit.scrollW <= detailFit.clientW, `Detail sheet overflows sideways: ${detailFit.scrollW} > ${detailFit.clientW}`);
+    await evalJs(`document.getElementById('close-detail-drawer').click()`);
+    await waitFor(`document.getElementById('stop-detail-drawer')?.dataset.open === 'false'`);
+
     assert.deepEqual(errors, [], `Browser errors detected:\n${errors.join('\n')}`);
     console.log(
-      `PASS smoke: ${demoState.title} (${demoState.stops.length} stops, reorder+Undo ok, Leaflet pins ok, #preview=gz ok, PWA cookie handoff + paste unlock ok, multi-city sort/today/check/search/route ok, mobile scaling ok, CLS ${demoState.cls.toFixed(4)})`
+      `PASS smoke: ${demoState.title} (${demoState.stops.length} stops, reorder+Undo ok, Leaflet pins ok, #preview=gz ok, PWA cookie handoff + paste unlock ok, multi-city sort/today/check/search/route ok, mobile scaling ok, detail fit ok, CLS ${demoState.cls.toFixed(4)})`
     );
   } finally {
     cdp.close();
