@@ -781,3 +781,97 @@ export function firstPhotoOfDay(stops, cityName) {
   }
   return null;
 }
+
+const ABBREV_RE = /\b(?:Av|St|Dr|Mr|Mrs|Ms|Jr|Sr|vs|est|approx|No|L|Prof|Santa|Sto|Gral|Gob|F|P)\.$|\b[A-Z]\.$/;
+
+function splitSentencesSafe(text) {
+  const s = String(text || '').trim();
+  if (!s) return [];
+  const out = [];
+  let buf = '';
+  let depth = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')' && depth > 0) depth -= 1;
+    buf += ch;
+    if (depth === 0 && (ch === '.' || ch === '!' || ch === '?')) {
+      const next = s[i + 1] || '';
+      const afterNext = s[i + 2] || '';
+      const isEnd = i === s.length - 1;
+      const followedBySpaceAndCap = next === ' ' && /[A-Z0-9#("']/.test(afterNext);
+      if (isEnd || (followedBySpaceAndCap && !ABBREV_RE.test(buf.trim()))) {
+        const piece = buf.trim();
+        if (piece) out.push(piece);
+        buf = '';
+        if (next === ' ') i += 1;
+      }
+    }
+  }
+  if (buf.trim()) out.push(buf.trim());
+  return out;
+}
+
+function splitLabelPrefix(str) {
+  const s = String(str || '').trim();
+  const m = s.match(/^([A-Z][A-Za-z0-9 &/'()-]{1,32}):\s+(.+)$/);
+  if (!m) return { label: '', body: s };
+  // Avoid splitting URLs or times like "10:30"
+  if (/^\d{1,2}$/.test(m[1]) || /^https?$/i.test(m[1])) return { label: '', body: s };
+  return { label: m[1].trim(), body: m[2].trim() };
+}
+
+export function parseEditorialBlocks(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+
+  // 1. Detect numbered sequence: "1) ... 2) ... 3) ..."
+  const numberedMatches = Array.from(text.matchAll(/(?:^|\s)(\d+)\)\s+/g));
+  if (numberedMatches.length >= 2 && Number(numberedMatches[0][1]) === 1) {
+    const firstIdx = numberedMatches[0].index;
+    const intro = text.slice(0, firstIdx).trim().replace(/:\s*$/, '');
+    const items = numberedMatches.map((m, i) => {
+      const start = m.index + m[0].length;
+      const end = i + 1 < numberedMatches.length ? numberedMatches[i + 1].index : text.length;
+      const chunk = text.slice(start, end).trim().replace(/;\s*$/, '');
+      const { label, body } = splitLabelPrefix(chunk);
+      return { num: m[1], label, body };
+    }).filter((it) => it.body || it.label);
+    if (items.length >= 2) {
+      return { kind: 'steps', intro, items };
+    }
+  }
+
+  // 2. Detect explicit multi-line or "• " bullet format
+  const rawLines = text.split(/\r?\n|\s+•\s+/).map((l) => l.replace(/^[-•*]\s+/, '').trim()).filter(Boolean);
+  if (rawLines.length >= 2) {
+    const firstHasLabel = Boolean(splitLabelPrefix(rawLines[0]).label);
+    if (!firstHasLabel && rawLines.length >= 3) {
+      return {
+        kind: 'editorial',
+        lead: rawLines[0],
+        bullets: rawLines.slice(1).map(splitLabelPrefix),
+      };
+    }
+    return {
+      kind: 'bullets',
+      intro: '',
+      items: rawLines.map(splitLabelPrefix),
+    };
+  }
+
+  // 3. Long unbroken paragraph -> punchy editorial lead + scannable bullets
+  if (text.length > 210) {
+    const sentences = splitSentencesSafe(text);
+    if (sentences.length >= 2) {
+      return {
+        kind: 'editorial',
+        lead: sentences[0],
+        bullets: sentences.slice(1).map(splitLabelPrefix),
+      };
+    }
+  }
+
+  return { kind: 'prose', text };
+}
+

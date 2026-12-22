@@ -3964,6 +3964,110 @@ button, a, .stop-card, .chip, .day-tile, .nav-tab, .map-card {
 [data-theme="dark"] .pace-cp-delta.tone-warn { color: #F2C38E; }
 [data-theme="dark"] .pace-cp-delta.tone-behind { color: #FF9C94; }
 
+/* ---------- v35 Editorial Typography & Scannable Blocks ---------- */
+
+.ed-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ed-lead {
+  margin: 0;
+  font-size: 0.91rem;
+  line-height: 1.54;
+  font-weight: 500;
+  color: var(--ink);
+  max-width: 65ch;
+}
+.ed-bullets {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ed-bullet {
+  position: relative;
+  padding-left: 14px;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--ink-2);
+  max-width: 65ch;
+}
+.ed-bullet::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0.58em;
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.72;
+}
+.quote-block .ed-bullet::before {
+  background: var(--ink-3);
+}
+.quote-block.is-warning .ed-bullet::before {
+  background: var(--cutoff);
+  opacity: 0.85;
+}
+.ed-lead-tag {
+  font-weight: 700;
+  color: var(--ink);
+  margin-right: 4px;
+}
+.ed-steps {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  border-top: 1px solid var(--line);
+}
+.ed-step {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  align-items: start;
+  gap: 9px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.ed-step:last-child {
+  border-bottom: 0;
+  padding-bottom: 2px;
+}
+.ed-step-num {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+  border-radius: 50%;
+  border: 1px solid var(--line-2);
+  background: var(--surface);
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.ed-step-body {
+  font-size: 0.86rem;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+.note-block.tone-logistics {
+  padding: 13px 14px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+.note-block.tone-logistics .note-head {
+  color: var(--ink-2);
+}
+
 /* ---------- High Contrast Mode ---------- */
 
 @media (forced-colors: active) {

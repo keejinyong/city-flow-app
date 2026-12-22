@@ -18,7 +18,7 @@ import {
   getDayPeriod, dayTimeSpan, dayParts, tagIcon, tagTone, tierClass, extractQuickBadges,
   stopDurationLabel, extractPhones, dayMappedKm, formatDayPlanText,
   timeParts, hopMode, hopParts, MODE_WORD, MODE_TITLE, ratingValue, starsMeter, factIcon, cityLabel,
-  formatClock, plural, humanizeMins, firstPhotoOfDay,
+  formatClock, plural, humanizeMins, firstPhotoOfDay, parseEditorialBlocks,
 } from './format.js';
 import { buildWeatherCitiesUrl, buildMagicLinkUrl, buildPartnerShareUrl, isStandalonePwa } from './sync.js';
 
@@ -946,17 +946,51 @@ function buildStopDetailContent(p) {
         dir ? externalLink('leg-route', dir, [icon('directions'), 'Route']) : null)));
   }
 
+  const renderLabeledItem = (it) => (
+    it.label
+      ? [h('strong', { class: 'ed-lead-tag' }, `${it.label}:`), ' ', it.body]
+      : [it.body]
+  );
+
+  const renderEditorialBody = (text, fallbackClass = 'note-copy') => {
+    const parsed = parseEditorialBlocks(text);
+    if (!parsed) return null;
+    if (parsed.kind === 'steps') {
+      return h('div', { class: 'ed-body' },
+        parsed.intro ? h('p', { class: 'ed-lead' }, parsed.intro) : null,
+        h('ol', { class: 'ed-steps' }, parsed.items.map((it) =>
+          h('li', { class: 'ed-step' },
+            h('span', { class: 'ed-step-num' }, String(it.num).padStart(2, '0')),
+            h('div', { class: 'ed-step-body' }, ...renderLabeledItem(it))))));
+    }
+    if (parsed.kind === 'editorial') {
+      return h('div', { class: 'ed-body' },
+        h('p', { class: 'ed-lead' }, parsed.lead),
+        parsed.bullets.length
+          ? h('ul', { class: 'ed-bullets' }, parsed.bullets.map((it) =>
+            h('li', { class: 'ed-bullet' }, ...renderLabeledItem(it))))
+          : null);
+    }
+    if (parsed.kind === 'bullets') {
+      return h('div', { class: 'ed-body' },
+        parsed.intro ? h('p', { class: 'ed-lead' }, parsed.intro) : null,
+        h('ul', { class: 'ed-bullets' }, parsed.items.map((it) =>
+          h('li', { class: 'ed-bullet' }, ...renderLabeledItem(it)))));
+    }
+    return h('p', { class: fallbackClass }, parsed.text);
+  };
+
   if (details.orderText) {
     parts.push(h('div', { class: 'note-block tone-order' },
       h('div', { class: 'note-head' }, icon(/look|see/i.test(details.orderTitle) ? 'eye' : 'utensils'), details.orderTitle),
-      h('p', { class: 'note-copy' }, details.orderText)));
+      renderEditorialBody(details.orderText, 'note-copy')));
   }
 
   if (details.communityText) {
     const isWarn = /\b(dissent|giardia|warning|food poisoning|skip|closed|scam|cash only|beware|caution|slippery|rescue)\b/i.test(details.communityText);
     parts.push(h('figure', { class: `quote-block${isWarn ? ' is-warning' : ''}` },
-      h('blockquote', { class: 'quote-copy' }, details.communityText),
-      h('figcaption', {}, isWarn ? icon('alert') : null, isWarn ? 'Heads up & community dissent' : 'What people say')));
+      h('blockquote', { class: 'quote-copy' }, renderEditorialBody(details.communityText, 'note-copy')),
+      h('figcaption', {}, isWarn ? icon('alert') : null, isWarn ? 'Heads up & local notes' : 'What people say')));
   }
 
   if (details.subStops.length) {
@@ -975,7 +1009,11 @@ function buildStopDetailContent(p) {
       }))));
   }
 
-  if (details.logistics) parts.push(h('p', { class: 'logistics-copy' }, details.logistics));
+  if (details.logistics) {
+    parts.push(h('div', { class: 'note-block tone-logistics' },
+      h('div', { class: 'note-head' }, icon('compass'), 'Logistics & timing'),
+      renderEditorialBody(details.logistics, 'logistics-copy')));
+  }
 
   const altsEl = buildAlternatives(p, details);
   if (altsEl) parts.push(altsEl);
