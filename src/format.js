@@ -351,6 +351,28 @@ export function parseTempTimeline(raw) {
     .filter(Boolean);
 }
 
+export function parseCheckpoints(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return [];
+  return text
+    .split(/\s*;\s*/)
+    .map((item, idx) => {
+      const parts = item.split('|').map((p) => p.trim());
+      if (parts.length < 4) return null;
+      const time = parts[0];
+      const mins = parseStartMinutes(time);
+      if (!Number.isFinite(mins)) return null;
+      const dist = parts[1];
+      const elev = parts[2];
+      const name = parts[3];
+      const kindRaw = (parts[4] || 'waypoint').toLowerCase();
+      const kind = ['start', 'bailout', 'water', 'summit', 'cutoff', 'finish'].includes(kindRaw) ? kindRaw : 'waypoint';
+      const note = parts[5] || '';
+      return { idx, time, mins, dist, elev, name, kind, note };
+    })
+    .filter(Boolean);
+}
+
 export function parseStructuredPlaceDetails(stop, cityName) {
   const raw = CityAlternatives.mainNotes(stop.fullNotes).trim();
   const result = {
@@ -362,6 +384,7 @@ export function parseStructuredPlaceDetails(stop, cityName) {
     communityText: '',
     gettingHere: '',
     rainTimeline: null, // { segments, dryBag, cloudSegments, peakView, tempSegments, layers }
+    checkpoints: [],
     subStops: [],
     photos: [],
     logistics: '',
@@ -371,7 +394,7 @@ export function parseStructuredPlaceDetails(stop, cityName) {
 
   const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const hasLabeledLines = lines.some((l) =>
-    /^(Google|Reviews|Address|Hours|Cutoff|Cost|Tax|Heads up|What to order|What to look for|Must see|Community|Getting here|Logistics|Stops|Photos|Rain timeline|Dry bag|Cloud timeline|Peak view|Temp timeline|Layers):/i.test(l)
+    /^(Google|Reviews|Address|Hours|Cutoff|Cost|Tax|Heads up|What to order|What to look for|Must see|Community|Getting here|Logistics|Stops|Photos|Rain timeline|Dry bag|Cloud timeline|Peak view|Temp timeline|Layers|Checkpoints):/i.test(l)
   );
 
   if (hasLabeledLines) {
@@ -499,6 +522,8 @@ export function parseStructuredPlaceDetails(stop, cityName) {
       } else if ((m = line.match(/^Layers:\s*(.+)$/i))) {
         if (!result.rainTimeline) result.rainTimeline = { segments: [], dryBag: '', cloudSegments: [], peakView: '', tempSegments: [], layers: '' };
         result.rainTimeline.layers = m[1].trim();
+      } else if ((m = line.match(/^Checkpoints:\s*(.+)$/i))) {
+        result.checkpoints = parseCheckpoints(m[1].trim());
       } else if ((m = line.match(/^Logistics:\s*(.+)$/i))) {
         extraNotes.push(m[1].trim());
       } else {

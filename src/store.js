@@ -117,7 +117,50 @@ export const S = {
   hideDone: signal(false),
   userPos: signal(null),
   online: signal(typeof navigator === 'undefined' ? true : navigator.onLine !== false),
+  cpLogs: signal(readCpLogs(), { equals: false }),
 };
+
+const CP_STORAGE_KEY = 'cityflow_cp_v1';
+
+function readCpLogs() {
+  try {
+    const raw = localStorage.getItem(CP_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (_err) {
+    return {};
+  }
+}
+
+function writeCpLogs(obj) {
+  try {
+    localStorage.setItem(CP_STORAGE_KEY, JSON.stringify(obj));
+  } catch (_err) {
+    // Ignore storage quota errors
+  }
+}
+
+export function toggleCheckpointLog(stopId, cpIdx, nowMins) {
+  const all = Object.assign({}, S.cpLogs.peek());
+  const entry = Object.assign({}, all[stopId] || {});
+  if (typeof entry[cpIdx] === 'number') {
+    delete entry[cpIdx];
+  } else {
+    entry[cpIdx] = nowMins;
+  }
+  if (Object.keys(entry).length) all[stopId] = entry;
+  else delete all[stopId];
+  writeCpLogs(all);
+  S.cpLogs.set(all);
+}
+
+export function clearCheckpointLogs(stopId) {
+  const all = Object.assign({}, S.cpLogs.peek());
+  if (!all[stopId]) return;
+  delete all[stopId];
+  writeCpLogs(all);
+  S.cpLogs.set(all);
+}
 
 export function haptic(ms = 10) {
   try {

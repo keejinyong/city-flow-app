@@ -5,6 +5,7 @@ import {
 } from './dom.js';
 import {
   THEME_KEY, S, ui, hooks, effect, batch, untrack, markEntering, showToast, haptic,
+  toggleCheckpointLog, clearCheckpointLogs,
   cities, activeCityIdx, city, activeDayIdx, day, dayStops,
   chips, activeFilter, shownStops, mode, isDark, today, live,
   cityGroups, sameDayPeers, nextStep, prevStep,
@@ -656,8 +657,177 @@ function buildRainStrip(rain, compact, nowHour) {
   return h('div', { class: `rain-strip${compact ? ' is-compact' : ' is-detail'}` }, ...blocks.filter(Boolean));
 }
 
+const CP_KIND_LABEL = {
+  summit: 'Target',
+  cutoff: 'Cutoff',
+  bailout: 'Bailout',
+  water: 'Water',
+};
+
+function paceToneForDelta(deltaMins) {
+  if (deltaMins <= -10) return 'ahead';
+  if (deltaMins <= 9) return 'on';
+  if (deltaMins <= 25) return 'warn';
+  return 'behind';
+}
+
+function buildHikePaceTracker(key, checkpoints, compact, isToday, nowMins) {
+  if (!Array.isArray(checkpoints) || checkpoints.length < 2) return null;
+  const cpLog = (S.cpLogs()[key] || {});
+  let lastLogged = null;
+  let lastLoggedMins = null;
+  checkpoints.forEach((cp) => {
+    if (typeof cpLog[cp.idx] === 'number') {
+      lastLogged = cp;
+      lastLoggedMins = cpLog[cp.idx];
+    }
+  });
+
+  const first = checkpoints[0];
+  const last = checkpoints[checkpoints.length - 1];
+  const span = Math.max(1, last.mins - first.mins);
+  const pctOf = (mins) => Math.max(0, Math.min(100, ((mins - first.mins) / span) * 100));
+  const deltaMins = lastLogged ? lastLoggedMins - lastLogged.mins : null;
+  const loggedCount = Object.keys(cpLog).length;
+
+  let tone = 'on';
+  let badgeText = '';
+  let etaText = '';
+
+  if (deltaMins !== null) {
+    tone = paceToneForDelta(deltaMins);
+    if (deltaMins <= -10) badgeText = `${Math.abs(deltaMins)}m ahead`;
+    else if (deltaMins <= 9) badgeText = deltaMins === 0 ? 'On pace' : deltaMins < 0 ? `${Math.abs(deltaMins)}m ahead` : `+${deltaMins}m on pace`;
+    else if (deltaMins <= 25) badgeText = `${deltaMins}m behind`;
+    else badgeText = `${deltaMins}m behind · Watch cutoff`;
+
+    const upcomingCutoff = checkpoints.find((cp) => cp.kind === 'cutoff' && cp.idx > lastLogged.idx);
+    if (upcomingCutoff && deltaMins > 10) {
+      etaText = `Cutoff est. ${formatClock(upcomingCutoff.mins + deltaMins)}`;
+    } else {
+      etaText = `Est. finish ${formatClock(last.mins + deltaMins)}`;
+    }
+  } else if (isToday && Number.isFinite(nowMins)) {
+    if (nowMins < first.mins) {
+      badgeText = `Starts ${first.time}`;
+      etaText = `${humanizeMins(span)} target`;
+    } else if (nowMins <= last.mins) {
+      badgeText = `Live · ${formatClock(nowMins)}`;
+      const nextCp = checkpoints.find((cp) => cp.mins >= nowMins);
+      etaText = nextCp ? `Next: ${nextCp.name.split(' ')[0]} ${nextCp.time}` : `Finish ${last.time}`;
+    } else {
+      badgeText = `Target window ${first.time}–${last.time}`;
+      etaText = `${checkpoints.length} checkpoints`;
+    }
+  } else {
+    badgeText = `${humanizeMins(span)} · ${checkpoints.length} checkpoints`;
+    const cutoffCp = checkpoints.find((cp) => cp.kind === 'cutoff');
+    etaText = cutoffCp ? `Cutoff ${cutoffCp.time}` : `Finish ${last.time}`;
+  }
+
+  let fillPct = 0;
+  if (lastLogged) fillPct = pctOf(lastLogged.mins);
+  else if (isToday && Number.isFinite(nowMins) && nowMins >= first.mins) fillPct = pctOf(nowMins);
+
+  const showNowPin = isToday && Number.isFinite(nowMins) && nowMins >= first.mins && nowMins <= last.mins;
+
+  let lastLabelPct = -100;
+  const railNodes = checkpoints.map((cp, i) => {
+    const p = pctOf(cp.mins);
+    const isChecked = typeof cpLog[cp.idx] === 'number';
+    const isEnd = i === 0 || i === checkpoints.length - 1;
+    const isKey = cp.kind === 'cutoff' || cp.kind === 'summit';
+    const canLabel = !compact || isEnd || (p - lastLabelPct >= 14 && (100 - p >= 11 || i === checkpoints.length - 1)) || (isKey && p - lastLabelPct >= 10);
+    if (canLabel) lastLabelPct = p;
+    return h('span', {
+      class: `pace-node kind-${cp.kind}${isChecked ? ' is-checked' : ''}`,
+      style: `left:${p.toFixed(1)}%`,
+      title: `${cp.time} ${cp.name} (${cp.dist}, ${cp.elev})`,
+    }, canLabel ? h('span', { class: 'pace-node-time' }, cp.time) : null);
+  });
+
+  const headRight = [
+    h('span', { class: `pace-badge tone-${tone}` }, badgeText),
+    etaText ? h('span', { class: 'pace-eta' }, etaText) : null,
+    !compact && loggedCount > 0
+      ? h('button', {
+        class: 'pace-reset',
+        type: 'button',
+        onClick: (e) => {
+          e.stopPropagation();
+          haptic(8);
+          clearCheckpointLogs(key);
+          showToast('Reset hike check-ins', 'ok');
+        },
+      }, 'Reset')
+      : null,
+  ].filter(Boolean);
+
+  const children = [
+    h('div', { class: 'pace-head' },
+      h('span', { class: 'pace-title' }, compact ? 'Hike pace' : 'Hike pace & checkpoints'),
+      h('div', { class: 'pace-head-right' }, ...headRight)),
+    h('div', { class: 'pace-track-wrap' },
+      h('div', { class: 'pace-rail' },
+        h('span', { class: `pace-rail-fill tone-${tone}`, style: `width:${fillPct.toFixed(1)}%` }),
+        showNowPin ? h('span', { class: 'pace-now-pin', style: `left:${pctOf(nowMins).toFixed(1)}%`, title: `Now ${formatClock(nowMins)}` }) : null,
+        ...railNodes)),
+  ];
+
+  if (!compact) {
+    children.push(
+      h('ul', { class: 'pace-cp-list' }, checkpoints.map((cp) => {
+        const isChecked = typeof cpLog[cp.idx] === 'number';
+        const loggedAt = isChecked ? cpLog[cp.idx] : null;
+        let subText = 'Tap to check in';
+        let subTone = 'on';
+        if (isChecked) {
+          const d = loggedAt - cp.mins;
+          subTone = paceToneForDelta(d);
+          const diffStr = d === 0 ? 'on pace' : d < 0 ? `${Math.abs(d)}m early` : `+${d}m`;
+          subText = `${formatClock(loggedAt)} (${diffStr})`;
+        } else if (deltaMins !== null && cp.idx > lastLogged.idx) {
+          const est = cp.mins + deltaMins;
+          if (cp.kind === 'cutoff' && deltaMins > 10) {
+            subTone = 'behind';
+            subText = `Est. ${formatClock(est)} · Behind cutoff`;
+          } else {
+            subTone = paceToneForDelta(deltaMins);
+            subText = `Est. ${formatClock(est)}`;
+          }
+        }
+        const kindTag = CP_KIND_LABEL[cp.kind];
+        const metaLine = [cp.dist, cp.elev, cp.note].filter(Boolean).join(' · ');
+        return h('li', {},
+          h('button', {
+            class: `pace-cp-btn kind-${cp.kind}${isChecked ? ' is-checked' : ''}`,
+            type: 'button',
+            'aria-pressed': String(isChecked),
+            onClick: () => {
+              haptic(10);
+              const dNow = new Date();
+              const curMins = dNow.getHours() * 60 + dNow.getMinutes();
+              toggleCheckpointLog(key, cp.idx, curMins);
+            },
+          },
+          h('span', { class: 'pace-cp-check', 'aria-hidden': 'true' }, icon('check')),
+          h('span', { class: 'pace-cp-main' },
+            h('span', { class: 'pace-cp-name' },
+              cp.name,
+              kindTag ? h('span', { class: `pace-cp-tag kind-${cp.kind}` }, kindTag) : null),
+            metaLine ? h('span', { class: 'pace-cp-meta' }, metaLine) : null),
+          h('span', { class: 'pace-cp-times' },
+            h('span', { class: 'pace-cp-plan' }, cp.time),
+            h('span', { class: `pace-cp-delta tone-${subTone}` }, subText))));
+      }))
+    );
+  }
+
+  return h('div', { class: `pace-card${compact ? ' is-compact' : ' is-detail'}` }, ...children);
+}
+
 function buildStopDetailContent(p) {
-  const { stop, cityName, prevStop, num, liveState } = p;
+  const { stop, key, cityName, prevStop, num, liveState } = p;
   const details = detailsFor(stop, cityName);
   const tc = tierClass(stop.tier);
   const t = timeParts(stop.time);
@@ -721,7 +891,11 @@ function buildStopDetailContent(p) {
   const activeDayObj = day();
   const activeCityObj = city();
   const detailIsToday = activeDayObj && activeCityObj && labelIsToday(activeDayObj.label, today(), activeCityObj);
-  const detailNowHour = detailIsToday ? new Date().getHours() : null;
+  const nowDate = S.now();
+  const detailNowHour = detailIsToday ? nowDate.getHours() : null;
+  const detailNowMins = detailIsToday ? nowDate.getHours() * 60 + nowDate.getMinutes() : null;
+  const paceEl = buildHikePaceTracker(key, details.checkpoints, false, detailIsToday, detailNowMins);
+  if (paceEl) parts.push(paceEl);
   const rainEl = buildRainStrip(details.rainTimeline, false, detailNowHour);
   if (rainEl) parts.push(rainEl);
 
@@ -976,13 +1150,16 @@ function createStopRow(item, key, index) {
 
 function updateStopRow(rec, p) {
   rec.props = p;
-  const { stop, cityName, num, liveState } = p;
+  const { stop, key, cityName, num, liveState } = p;
   const tc = tierClass(stop.tier);
   const activeDayObj = day();
   const activeCityObj = city();
   const rowIsToday = activeDayObj && activeCityObj && labelIsToday(activeDayObj.label, today(), activeCityObj);
-  const rowNowHour = rowIsToday ? new Date().getHours() : null;
-  const sig = `${stopSignature(stop)}|${num}|${cityName}|${rowNowHour ?? ''}`;
+  const nowDate = S.now();
+  const rowNowHour = rowIsToday ? nowDate.getHours() : null;
+  const rowNowMins = rowIsToday ? nowDate.getHours() * 60 + nowDate.getMinutes() : null;
+  const cpLogSig = JSON.stringify((S.cpLogs()[key] || null));
+  const sig = `${stopSignature(stop)}|${num}|${cityName}|${rowNowMins ?? ''}|${cpLogSig}`;
   if (sig !== rec.headSig) {
     rec.headSig = sig;
     const t = timeParts(stop.time);
@@ -1005,10 +1182,12 @@ function updateStopRow(rec, p) {
     setHidden(rec.tip, !cleanedTip);
 
     const details = detailsFor(stop, cityName);
+    const paceCard = buildHikePaceTracker(key, details.checkpoints, true, rowIsToday, rowNowMins);
     const rainStrip = buildRainStrip(details.rainTimeline, true, rowNowHour);
-    fill(rec.rainSlot, rainStrip);
-    setHidden(rec.rainSlot, !rainStrip);
-    rec.card.classList.toggle('has-rain', Boolean(rainStrip));
+    const visualBlocks = [paceCard, rainStrip].filter(Boolean);
+    fill(rec.rainSlot, ...visualBlocks);
+    setHidden(rec.rainSlot, !visualBlocks.length);
+    rec.card.classList.toggle('has-rain', visualBlocks.length > 0);
     const metaParts = [];
     if (details.google) {
       const val = ratingValue(details.google.ratingText);
@@ -1041,7 +1220,7 @@ function updateStopRow(rec, p) {
     rec.checkBtn.setAttribute('aria-pressed', String(Boolean(stop.done)));
     rec.checkBtn.setAttribute('aria-label', stop.done ? `Uncheck ${stop.name}` : `Mark ${stop.name} done`);
     rec.checkBtn.title = stop.done ? 'Checked off (tap to undo)' : 'Mark stop done';
-    const isHike = /^(hike|trail)$/i.test(String(stop.tag || '')) || Boolean(details.rainTimeline);
+    const isHike = /^(hike|trail)$/i.test(String(stop.tag || '')) || Boolean(details.rainTimeline) || details.checkpoints.length > 0;
     rec.node.className = `tl-item tier-${tc}${isHike ? ' is-hike' : ''}`;
   }
   const liveLabel = liveState === 'now' ? 'Now' : liveState === 'next' ? 'Up next' : '';
@@ -1295,6 +1474,7 @@ export function viewTimeline() {
     const selected = S.selectedKey();
     const detail = S.detailKey();
     const L = live();
+    S.cpLogs();
 
     if (!c || !d) {
       reconcile(list, [], () => '', () => null, () => {});
@@ -1803,6 +1983,9 @@ export function viewStopDetail() {
     const prevStop = dayIdx > 0 ? all[dayIdx - 1] : null;
     const nextStop = dayIdx >= 0 && dayIdx < all.length - 1 ? all[dayIdx + 1] : null;
     const liveState = L ? L.status.get(key) || '' : '';
+    const cpLogSig = JSON.stringify((S.cpLogs()[key] || null));
+    const nowDate = S.now();
+    const nowMinSig = nowDate ? nowDate.getHours() * 60 + nowDate.getMinutes() : '';
     const sig = [
       stopSignature(stop),
       num,
@@ -1810,6 +1993,8 @@ export function viewStopDetail() {
       d.label,
       liveState,
       String(S.preferSimple()),
+      cpLogSig,
+      nowMinSig,
       prevStop ? stopSignature(prevStop) : '',
       nextStop ? stopSignature(nextStop) : '',
     ].join('|');
@@ -1818,6 +2003,7 @@ export function viewStopDetail() {
       lastSig = sig;
       fill(scroll, ...buildStopDetailContent({
         stop,
+        key,
         cityName: c.name,
         prevStop,
         nextStop,

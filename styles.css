@@ -3716,6 +3716,254 @@ button, a, .stop-card, .chip, .day-tile, .nav-tab, .map-card {
   }
 }
 
+/* ---------- v34 Top-Tier Hike Pace & Checkpoint Tracker ---------- */
+
+.pace-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  margin-top: 8px;
+  text-align: left;
+}
+.pace-card.is-detail {
+  margin: 12px 0 6px;
+  padding: 12px 14px;
+  gap: 10px;
+}
+.pace-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pace-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.pace-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pace-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+.pace-badge.tone-ahead { background: var(--good-soft); color: var(--good); }
+.pace-badge.tone-on { background: rgba(40, 77, 117, 0.12); color: #1F456E; }
+.pace-badge.tone-warn { background: rgba(184, 108, 46, 0.16); color: #8A4B14; }
+.pace-badge.tone-behind { background: var(--cutoff-soft); color: var(--cutoff-ink); }
+.pace-eta {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.pace-reset {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: var(--surface);
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.pace-track-wrap {
+  position: relative;
+  padding: 16px 8px 18px;
+}
+.pace-rail {
+  position: relative;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-3);
+}
+.pace-rail-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: var(--good);
+  transition: width 0.25s ease;
+}
+.pace-rail-fill.tone-warn { background: #C27B2B; }
+.pace-rail-fill.tone-behind { background: var(--cutoff); }
+
+.pace-now-pin {
+  position: absolute;
+  top: -7px;
+  transform: translateX(-50%);
+  width: 2px;
+  height: 19px;
+  background: var(--accent);
+  border-radius: 2px;
+  z-index: 3;
+}
+.pace-now-pin::before {
+  content: "NOW";
+  position: absolute;
+  top: -12px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: var(--accent-ink);
+  white-space: nowrap;
+}
+
+.pace-node {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 2.5px solid var(--ink-3);
+  z-index: 2;
+}
+.pace-node.kind-summit { border-color: var(--good); width: 14px; height: 14px; }
+.pace-node.kind-cutoff { border-color: var(--cutoff); }
+.pace-node.kind-bailout { border-color: #B86C2E; }
+.pace-node.is-checked { background: var(--good); border-color: var(--good); }
+.pace-node-time {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.pace-node.kind-cutoff .pace-node-time { color: var(--cutoff-ink); font-weight: 700; }
+
+.pace-cp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+}
+.pace-cp-btn {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.pace-cp-btn.is-checked {
+  border-color: color-mix(in oklab, var(--good) 40%, transparent);
+  background: var(--good-soft);
+}
+.pace-cp-btn.kind-cutoff:not(.is-checked) {
+  border-color: color-mix(in oklab, var(--cutoff) 30%, transparent);
+}
+.pace-cp-check {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: transparent;
+}
+.pace-cp-btn.is-checked .pace-cp-check {
+  background: var(--good);
+  border-color: var(--good);
+  color: #FFFFFF;
+}
+.pace-cp-check svg { width: 12px; height: 12px; }
+.pace-cp-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+.pace-cp-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.pace-cp-tag {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--ink-3);
+}
+.pace-cp-tag.kind-cutoff { background: var(--cutoff-soft); color: var(--cutoff-ink); }
+.pace-cp-tag.kind-bailout { background: rgba(184, 108, 46, 0.15); color: #8A4B14; }
+.pace-cp-tag.kind-summit { background: var(--good-soft); color: var(--good); }
+.pace-cp-tag.kind-water { background: rgba(40, 77, 117, 0.12); color: #1F456E; }
+.pace-cp-meta {
+  font-size: 11px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.pace-cp-times {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pace-cp-plan {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.pace-cp-delta {
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.pace-cp-delta.tone-ahead { color: var(--good); }
+.pace-cp-delta.tone-on { color: var(--ink-3); }
+.pace-cp-delta.tone-warn { color: #8A4B14; }
+.pace-cp-delta.tone-behind { color: var(--cutoff-ink); }
+
+[data-theme="dark"] .pace-badge.tone-ahead { background: rgba(63, 185, 128, 0.16); color: #7AD9AA; }
+[data-theme="dark"] .pace-badge.tone-on { background: rgba(114, 174, 230, 0.18); color: #9AC8F5; }
+[data-theme="dark"] .pace-badge.tone-warn { background: rgba(235, 165, 96, 0.18); color: #F2C38E; }
+[data-theme="dark"] .pace-badge.tone-behind { background: rgba(239, 95, 84, 0.18); color: #FF9C94; }
+[data-theme="dark"] .pace-now-pin::before { color: #F08A74; }
+[data-theme="dark"] .pace-cp-delta.tone-ahead { color: #7AD9AA; }
+[data-theme="dark"] .pace-cp-delta.tone-warn { color: #F2C38E; }
+[data-theme="dark"] .pace-cp-delta.tone-behind { color: #FF9C94; }
+
 /* ---------- High Contrast Mode ---------- */
 
 @media (forced-colors: active) {
