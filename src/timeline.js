@@ -278,10 +278,14 @@ export function viewDayStrip() {
         const prevMonth = x.idx > 0 ? partsList[x.idx - 1].month : '';
         const showMonth = Boolean(p.month && (multiMonth ? (x.idx === 0 || p.month !== prevMonth) : x.idx === 0));
         const isToday = labelIsToday(x.d.label, t, c);
+        const hasHike = (x.d.stops || []).some((s) =>
+          /^(hike|trail)$/i.test(String(s.tag || '')) || Boolean(detailsFor(s, c.name).rainTimeline)
+        );
         setText(rec.node.children[0], isToday ? 'Today' : p.weekday);
         setText(rec.node.children[1], p.dateNum);
         setText(rec.node.children[2], p.month || '');
         rec.node.classList.toggle('has-month', showMonth);
+        rec.node.classList.toggle('has-hike', hasHike);
         rec.node.classList.toggle('active', x.idx === active);
         rec.node.classList.toggle('today', isToday);
         rec.node.setAttribute('aria-selected', String(x.idx === active));
@@ -435,6 +439,7 @@ export function viewHero() {
 }
 
 export function viewAlert() {
+  let lastCity = '';
   effect(() => {
     const c = city();
     const details = $('city-alert-details');
@@ -442,7 +447,20 @@ export function viewAlert() {
       setHidden(details, true);
       return;
     }
-    setText($('city-alert'), c.alert);
+    if (c.name !== lastCity) {
+      lastCity = c.name;
+      details.open = false;
+    }
+    const bodyEl = $('city-alert');
+    const chunks = String(c.alert)
+      .split(/\s+(?=(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+\d{1,2}\s+[A-Z][a-z]{2}\b|Carry\s+|Buy\s+Fri\b)/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (chunks.length > 1) {
+      fill(bodyEl, ...chunks.map((ch) => h('p', {}, ch)));
+    } else {
+      setText(bodyEl, c.alert);
+    }
     setText($('city-alert-preview'), c.alert.split(/(?<=[.!?])\s/)[0]);
     setHidden(details, false);
   });
@@ -494,7 +512,16 @@ export function stopSignature(stop) {
   return [stop.row, stop.done ? 1 : 0, stop.name, stop.time, stop.tier, stop.tag, stop.quickTip, stop.fullNotes, stop.lat, stop.lng, stop.transitNext, stop.mapsUrl, stop.appleMapsUrl].join('\u0001');
 }
 
-function buildRainStrip(rain, compact) {
+function segIsNow(s, nowHour) {
+  return Number.isFinite(nowHour) && Number.isFinite(s.startHour) && Number.isFinite(s.endHour)
+    && nowHour >= s.startHour && nowHour < s.endHour;
+}
+
+function rangesKey(segs) {
+  return Array.isArray(segs) ? segs.map((s) => s.range).join('|') : '';
+}
+
+function buildRainStrip(rain, compact, nowHour) {
   if (!rain) return null;
   const hasRain = Array.isArray(rain.segments) && rain.segments.length > 0;
   const hasCloud = Array.isArray(rain.cloudSegments) && rain.cloudSegments.length > 0;
@@ -502,9 +529,13 @@ function buildRainStrip(rain, compact) {
   if (!hasRain && !hasCloud && !hasTemp) return null;
 
   const blocks = [];
+  const rainKey = rangesKey(rain.segments);
+  const cloudKey = rangesKey(rain.cloudSegments);
+  const tempKey = rangesKey(rain.tempSegments);
 
   if (hasRain) {
     const hasWet = rain.segments.some((s) => s.level !== 'dry');
+    const showRainTicks = !compact || !(hasCloud && rainKey === cloudKey) && !(hasTemp && rainKey === tempKey);
     blocks.push(
       h('div', { class: 'rain-strip-head' },
         h('span', { class: 'rain-strip-title' }, 'Rain & dry bag'),
@@ -513,22 +544,25 @@ function buildRainStrip(rain, compact) {
           : null),
       h('div', { class: 'rain-bar', role: 'img', 'aria-label': rain.segments.map((s) => `${s.range} ${s.label}${s.detail ? ` ${s.detail}` : ''}`).join(', ') },
         rain.segments.map((s) => h('span', {
-          class: `rain-seg level-${s.level}`,
+          class: `rain-seg level-${s.level}${segIsNow(s, nowHour) ? ' is-now-seg' : ''}`,
           style: `flex:${s.spanHours} 1 0`,
           title: `${s.range}: ${s.label}${s.detail ? ` (${s.detail})` : ''}`,
         }, h('span', { class: 'rain-seg-lbl' }, s.label)))),
-      h('div', { class: 'rain-ticks' },
-        rain.segments.map((s) => h('span', {
-          class: `rain-tick level-${s.level}`,
-          style: `flex:${s.spanHours} 1 0`,
-        },
-        h('span', { class: 'rain-tick-hr' }, s.range),
-        !compact && s.detail ? h('span', { class: 'rain-tick-mm' }, s.detail) : null)))
+      showRainTicks
+        ? h('div', { class: 'rain-ticks' },
+          rain.segments.map((s) => h('span', {
+            class: `rain-tick level-${s.level}${segIsNow(s, nowHour) ? ' is-now-seg' : ''}`,
+            style: `flex:${s.spanHours} 1 0`,
+          },
+          h('span', { class: 'rain-tick-hr' }, s.range),
+          !compact && s.detail ? h('span', { class: 'rain-tick-mm' }, s.detail) : null)))
+        : null
     );
   }
 
   if (hasCloud) {
     const hasGoodWindow = rain.cloudSegments.some((s) => s.pct <= 55);
+    const showCloudTicks = !compact || !(hasTemp && cloudKey === tempKey);
     blocks.push(
       h('div', { class: `rain-strip-head${blocks.length ? ' is-subhead' : ''}` },
         h('span', { class: 'rain-strip-title' }, 'Cloud & peak view'),
@@ -537,17 +571,19 @@ function buildRainStrip(rain, compact) {
           : null),
       h('div', { class: 'rain-bar cloud-bar', role: 'img', 'aria-label': rain.cloudSegments.map((s) => `${s.range} ${s.pct}% cloud${s.detail ? ` ${s.detail}` : ''}`).join(', ') },
         rain.cloudSegments.map((s) => h('span', {
-          class: `rain-seg cloud-${s.band}`,
+          class: `rain-seg cloud-${s.band}${segIsNow(s, nowHour) ? ' is-now-seg' : ''}`,
           style: `flex:${s.spanHours} 1 0`,
           title: `${s.range}: ${s.pct}% cloud${s.detail ? ` (${s.detail})` : ''}`,
         }, h('span', { class: 'rain-seg-lbl' }, `${s.pct}%`)))),
-      h('div', { class: 'rain-ticks' },
-        rain.cloudSegments.map((s) => h('span', {
-          class: `rain-tick cloud-${s.band}`,
-          style: `flex:${s.spanHours} 1 0`,
-        },
-        h('span', { class: 'rain-tick-hr' }, s.range),
-        !compact && s.detail ? h('span', { class: 'rain-tick-mm' }, s.detail) : null)))
+      showCloudTicks
+        ? h('div', { class: 'rain-ticks' },
+          rain.cloudSegments.map((s) => h('span', {
+            class: `rain-tick cloud-${s.band}${segIsNow(s, nowHour) ? ' is-now-seg' : ''}`,
+            style: `flex:${s.spanHours} 1 0`,
+          },
+          h('span', { class: 'rain-tick-hr' }, s.range),
+          !compact && s.detail ? h('span', { class: 'rain-tick-mm' }, s.detail) : null)))
+        : null
     );
   }
 
@@ -561,13 +597,13 @@ function buildRainStrip(rain, compact) {
           : null),
       h('div', { class: 'rain-bar temp-bar', role: 'img', 'aria-label': rain.tempSegments.map((s) => `${s.range} ${s.tempC}C${s.detail ? ` (${s.detail})` : ''}`).join(', ') },
         rain.tempSegments.map((s) => h('span', {
-          class: `rain-seg temp-${s.band}`,
+          class: `rain-seg temp-${s.band}${segIsNow(s, nowHour) ? ' is-now-seg' : ''}`,
           style: `flex:${s.spanHours} 1 0`,
           title: `${s.range}: ${s.tempC}°C${s.detail ? ` (${s.detail})` : ''}`,
         }, h('span', { class: 'rain-seg-lbl' }, `${s.tempC}°C`)))),
       h('div', { class: 'rain-ticks' },
         rain.tempSegments.map((s) => h('span', {
-          class: `rain-tick temp-${s.band}`,
+          class: `rain-tick temp-${s.band}${segIsNow(s, nowHour) ? ' is-now-seg' : ''}`,
           style: `flex:${s.spanHours} 1 0`,
         },
         h('span', { class: 'rain-tick-hr' }, s.range),
@@ -575,7 +611,7 @@ function buildRainStrip(rain, compact) {
     );
   }
 
-  return h('div', { class: `rain-strip${compact ? ' is-compact' : ' is-detail'}` }, ...blocks);
+  return h('div', { class: `rain-strip${compact ? ' is-compact' : ' is-detail'}` }, ...blocks.filter(Boolean));
 }
 
 function buildStopDetailContent(p) {
@@ -638,7 +674,11 @@ function buildStopDetailContent(p) {
         onClick: () => hooks.actions.toggleDone(stop),
       }, icon('check'), h('span', {}, stop.done ? 'Done' : 'Mark done')))));
 
-  const rainEl = buildRainStrip(details.rainTimeline, false);
+  const activeDayObj = day();
+  const activeCityObj = city();
+  const detailIsToday = activeDayObj && activeCityObj && labelIsToday(activeDayObj.label, today(), activeCityObj);
+  const detailNowHour = detailIsToday ? new Date().getHours() : null;
+  const rainEl = buildRainStrip(details.rainTimeline, false, detailNowHour);
   if (rainEl) parts.push(rainEl);
 
   if (details.facts.length) {
@@ -818,12 +858,13 @@ function createStopRow(item, key, index) {
     requestAnimationFrame(() => handle.focus());
   });
   // Full-width editorial card: native button opens the detail sheet/inspector; siblings stay accessible (WCAG 4.1.2)
-  const rainSlot = h('div', { class: 'stop-rain', hidden: true });
+  const rainSlot = h('div', { class: 'stop-rain', hidden: true, onClick: () => hooks.actions.openDetail(key) });
   const headToggle = h('button', { class: 'stop-main', type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', onClick: () => hooks.actions.openDetail(key) },
-    h('div', { class: 'stop-copy' }, kicker, name, tip, rainSlot, meta),
+    h('div', { class: 'stop-copy' }, kicker, name, tip, meta),
     thumb);
   const side = h('div', { class: 'stop-side' }, checkBtn, handle);
-  const card = h('article', { class: 'stop-card' }, headToggle, side);
+  const cardTop = h('div', { class: 'stop-card-top' }, headToggle, side);
+  const card = h('article', { class: 'stop-card' }, cardTop, rainSlot);
   const node = h('li', { class: 'tl-item', dataset: { key } }, card);
   Object.assign(rec, { node, numSpan, timeSpan, catSpan, flagSpan, liveSpan, name, tip, rainSlot, meta, thumb, head: headToggle, card, checkBtn, handle });
   markEntering(node, index);
@@ -834,7 +875,11 @@ function updateStopRow(rec, p) {
   rec.props = p;
   const { stop, cityName, num, liveState } = p;
   const tc = tierClass(stop.tier);
-  const sig = `${stopSignature(stop)}|${num}|${cityName}`;
+  const activeDayObj = day();
+  const activeCityObj = city();
+  const rowIsToday = activeDayObj && activeCityObj && labelIsToday(activeDayObj.label, today(), activeCityObj);
+  const rowNowHour = rowIsToday ? new Date().getHours() : null;
+  const sig = `${stopSignature(stop)}|${num}|${cityName}|${rowNowHour ?? ''}`;
   if (sig !== rec.headSig) {
     rec.headSig = sig;
     const t = timeParts(stop.time);
@@ -856,9 +901,10 @@ function updateStopRow(rec, p) {
     setHidden(rec.tip, !cleanedTip);
 
     const details = detailsFor(stop, cityName);
-    const rainStrip = buildRainStrip(details.rainTimeline, true);
+    const rainStrip = buildRainStrip(details.rainTimeline, true, rowNowHour);
     fill(rec.rainSlot, rainStrip);
     setHidden(rec.rainSlot, !rainStrip);
+    rec.card.classList.toggle('has-rain', Boolean(rainStrip));
     const metaParts = [];
     if (details.google) {
       const val = ratingValue(details.google.ratingText);
