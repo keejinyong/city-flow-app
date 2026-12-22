@@ -3143,6 +3143,61 @@ body[data-booting] .workspace { visibility: hidden; animation: cf-boot-reveal 0s
   background: #2F3338;
   color: #B8BEC6;
 }
+.temp-layers-pill {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+.temp-layers-pill.is-cold {
+  background: rgba(58, 91, 140, 0.14);
+  color: #214373;
+}
+.temp-layers-pill.is-mild {
+  background: rgba(184, 108, 46, 0.13);
+  color: #7D4415;
+}
+.rain-seg.temp-cold {
+  background: #B9D1EC;
+  color: #16375C;
+}
+.rain-seg.temp-chilly {
+  background: #D4E4ED;
+  color: #1E445A;
+}
+.rain-seg.temp-cool {
+  background: #E8E3CE;
+  color: #4D4520;
+}
+.rain-seg.temp-mild {
+  background: #F2D8BC;
+  color: #6B3A14;
+}
+[data-theme="dark"] .temp-layers-pill.is-cold {
+  background: rgba(114, 165, 230, 0.18);
+  color: #A4CCF5;
+}
+[data-theme="dark"] .temp-layers-pill.is-mild {
+  background: rgba(235, 165, 96, 0.16);
+  color: #F2C38E;
+}
+[data-theme="dark"] .rain-seg.temp-cold {
+  background: #25446B;
+  color: #B5D6F7;
+}
+[data-theme="dark"] .rain-seg.temp-chilly {
+  background: #264857;
+  color: #B3DCEB;
+}
+[data-theme="dark"] .rain-seg.temp-cool {
+  background: #4E482C;
+  color: #EAE3B8;
+}
+[data-theme="dark"] .rain-seg.temp-mild {
+  background: #694122;
+  color: #F8D4B0;
+}
 
 /* ---------- High Contrast Mode ---------- */
 
