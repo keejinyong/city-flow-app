@@ -495,30 +495,62 @@ export function stopSignature(stop) {
 }
 
 function buildRainStrip(rain, compact) {
-  if (!rain || !Array.isArray(rain.segments) || !rain.segments.length) return null;
-  const hasWet = rain.segments.some((s) => s.level !== 'dry');
-  const head = h('div', { class: 'rain-strip-head' },
-    h('span', { class: 'rain-strip-title' }, 'Rain & dry bag'),
-    rain.dryBag
-      ? h('span', { class: `rain-drybag${hasWet ? ' is-wet' : ' is-dry'}` }, rain.dryBag)
-      : null);
+  if (!rain) return null;
+  const hasRain = Array.isArray(rain.segments) && rain.segments.length > 0;
+  const hasCloud = Array.isArray(rain.cloudSegments) && rain.cloudSegments.length > 0;
+  if (!hasRain && !hasCloud) return null;
 
-  const bar = h('div', { class: 'rain-bar', role: 'img', 'aria-label': rain.segments.map((s) => `${s.range} ${s.label}${s.detail ? ` ${s.detail}` : ''}`).join(', ') },
-    rain.segments.map((s) => h('span', {
-      class: `rain-seg level-${s.level}`,
-      style: `flex:${s.spanHours} 1 0`,
-      title: `${s.range}: ${s.label}${s.detail ? ` (${s.detail})` : ''}`,
-    }, h('span', { class: 'rain-seg-lbl' }, s.label))));
+  const blocks = [];
 
-  const ticks = h('div', { class: 'rain-ticks' },
-    rain.segments.map((s) => h('span', {
-      class: `rain-tick level-${s.level}`,
-      style: `flex:${s.spanHours} 1 0`,
-    },
-    h('span', { class: 'rain-tick-hr' }, s.range),
-    !compact && s.detail ? h('span', { class: 'rain-tick-mm' }, s.detail) : null)));
+  if (hasRain) {
+    const hasWet = rain.segments.some((s) => s.level !== 'dry');
+    blocks.push(
+      h('div', { class: 'rain-strip-head' },
+        h('span', { class: 'rain-strip-title' }, 'Rain & dry bag'),
+        rain.dryBag
+          ? h('span', { class: `rain-drybag${hasWet ? ' is-wet' : ' is-dry'}` }, rain.dryBag)
+          : null),
+      h('div', { class: 'rain-bar', role: 'img', 'aria-label': rain.segments.map((s) => `${s.range} ${s.label}${s.detail ? ` ${s.detail}` : ''}`).join(', ') },
+        rain.segments.map((s) => h('span', {
+          class: `rain-seg level-${s.level}`,
+          style: `flex:${s.spanHours} 1 0`,
+          title: `${s.range}: ${s.label}${s.detail ? ` (${s.detail})` : ''}`,
+        }, h('span', { class: 'rain-seg-lbl' }, s.label)))),
+      h('div', { class: 'rain-ticks' },
+        rain.segments.map((s) => h('span', {
+          class: `rain-tick level-${s.level}`,
+          style: `flex:${s.spanHours} 1 0`,
+        },
+        h('span', { class: 'rain-tick-hr' }, s.range),
+        !compact && s.detail ? h('span', { class: 'rain-tick-mm' }, s.detail) : null)))
+    );
+  }
 
-  return h('div', { class: `rain-strip${compact ? ' is-compact' : ' is-detail'}` }, head, bar, ticks);
+  if (hasCloud) {
+    const hasGoodWindow = rain.cloudSegments.some((s) => s.pct <= 55);
+    blocks.push(
+      h('div', { class: `rain-strip-head${hasRain ? ' is-subhead' : ''}` },
+        h('span', { class: 'rain-strip-title' }, 'Cloud & peak view'),
+        rain.peakView
+          ? h('span', { class: `cloud-view-pill${hasGoodWindow ? ' is-good' : ' is-veiled'}` }, rain.peakView)
+          : null),
+      h('div', { class: 'rain-bar cloud-bar', role: 'img', 'aria-label': rain.cloudSegments.map((s) => `${s.range} ${s.pct}% cloud${s.detail ? ` ${s.detail}` : ''}`).join(', ') },
+        rain.cloudSegments.map((s) => h('span', {
+          class: `rain-seg cloud-${s.band}`,
+          style: `flex:${s.spanHours} 1 0`,
+          title: `${s.range}: ${s.pct}% cloud${s.detail ? ` (${s.detail})` : ''}`,
+        }, h('span', { class: 'rain-seg-lbl' }, `${s.pct}%`)))),
+      h('div', { class: 'rain-ticks' },
+        rain.cloudSegments.map((s) => h('span', {
+          class: `rain-tick cloud-${s.band}`,
+          style: `flex:${s.spanHours} 1 0`,
+        },
+        h('span', { class: 'rain-tick-hr' }, s.range),
+        !compact && s.detail ? h('span', { class: 'rain-tick-mm' }, s.detail) : null)))
+    );
+  }
+
+  return h('div', { class: `rain-strip${compact ? ' is-compact' : ' is-detail'}` }, ...blocks);
 }
 
 function buildStopDetailContent(p) {

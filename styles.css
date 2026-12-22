@@ -3083,6 +3083,66 @@ body[data-booting] .workspace { visibility: hidden; animation: cf-boot-reveal 0s
   background: #4F5296;
   color: #F4F5FF;
 }
+.rain-strip-head.is-subhead {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+.cloud-view-pill {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+.cloud-view-pill.is-good {
+  background: rgba(27, 107, 74, 0.13);
+  color: #165B3E;
+}
+.cloud-view-pill.is-veiled {
+  background: rgba(74, 72, 66, 0.11);
+  color: var(--ink-2);
+}
+.rain-seg.cloud-clear {
+  background: #F4D88A;
+  color: #573B00;
+}
+.rain-seg.cloud-partly {
+  background: #BCE0C8;
+  color: #144D2F;
+}
+.rain-seg.cloud-cloudy {
+  background: #C8CCD0;
+  color: #363A3F;
+}
+.rain-seg.cloud-overcast {
+  background: #7A8087;
+  color: #FFFFFF;
+}
+[data-theme="dark"] .cloud-view-pill.is-good {
+  background: rgba(63, 185, 128, 0.16);
+  color: #7AD9AA;
+}
+[data-theme="dark"] .cloud-view-pill.is-veiled {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink-2);
+}
+[data-theme="dark"] .rain-seg.cloud-clear {
+  background: #7D621F;
+  color: #FFF0BE;
+}
+[data-theme="dark"] .rain-seg.cloud-partly {
+  background: #23533B;
+  color: #A9E8C6;
+}
+[data-theme="dark"] .rain-seg.cloud-cloudy {
+  background: #464B52;
+  color: #E2E6EB;
+}
+[data-theme="dark"] .rain-seg.cloud-overcast {
+  background: #2F3338;
+  color: #B8BEC6;
+}
 
 /* ---------- High Contrast Mode ---------- */
 
