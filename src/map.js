@@ -5,7 +5,7 @@ import {
   city, activeDayIdx, day, dayStops, activeFilter, shownStops, hasCoords, stopKey,
 } from './store.js';
 import {
-  buildGoogleDirectionsUrl, placeUrl, cleanQuickTip, detailsFor,
+  safeHttpsUrl, buildAppleMapsUrl, buildGoogleDirectionsUrl, placeUrl, cleanQuickTip, detailsFor,
   dayParts, tagIcon, tagTone, tierClass, timeParts, hopMode, ratingValue, plural,
 } from './format.js';
 import { stopSignature } from './timeline.js';
@@ -74,9 +74,14 @@ export function zoomMap(delta) {
   m.setZoom(m.getZoom() + delta);
 }
 
-function pinIcon(num, tc) {
-  const pin = h('div', { class: `cf-pin tier-${tc}` }, h('span', { class: 'cf-pin-head' }, h('span', { class: 'cf-pin-num' }, String(num))));
+function pinIcon(num, tc, tone) {
+  const pin = h('div', { class: `cf-pin tier-${tc}${tone ? ` pin-tone-${tone}` : ''}` }, h('span', { class: 'cf-pin-head' }, h('span', { class: 'cf-pin-num' }, String(num))));
   return window.L.divIcon({ className: 'cf-pin-host', html: pin, iconSize: [34, 42], iconAnchor: [17, 40] });
+}
+
+function chevronIcon(deg, mode) {
+  const el = h('div', { class: `route-chevron mode-${mode}`, style: `transform:rotate(${Math.round(deg)}deg)` }, '›');
+  return window.L.divIcon({ className: 'route-chevron-host', html: el, iconSize: [18, 18], iconAnchor: [9, 9] });
 }
 
 export function viewMap() {
@@ -147,7 +152,7 @@ export function viewMap() {
       const idx = all.indexOf(stop);
       const num = idx >= 0 ? idx + 1 : 1;
       const marker = window.L.marker([stop.lat, stop.lng], {
-        icon: pinIcon(num, tierClass(stop.tier)),
+        icon: pinIcon(num, tierClass(stop.tier), tagTone(stop.tag)),
         zIndexOffset: num,
         title: stop.name,
         riseOnHover: true,
@@ -173,6 +178,14 @@ export function viewMap() {
         lineCap: 'round',
         lineJoin: 'round',
       }).addTo(mapState.routes);
+      const midLat = (a.lat + b.lat) / 2;
+      const midLng = (a.lng + b.lng) / 2;
+      const dLat = b.lat - a.lat;
+      const dLng = (b.lng - a.lng) * Math.cos((midLat * Math.PI) / 180);
+      if (Math.hypot(dLat, dLng) > 0.0004) {
+        const deg = (Math.atan2(-dLat, dLng) * 180) / Math.PI;
+        window.L.marker([midLat, midLng], { icon: chevronIcon(deg, mode), interactive: false }).addTo(mapState.routes);
+      }
     }
     setText(fallback, 'None of today’s stops have map pins yet.');
     setHidden(fallback, mapped.length > 0);
@@ -283,7 +296,9 @@ export function viewMapCards() {
             mini.tip ? h('span', { class: 'map-card-tip' }, mini.tip) : null),
           h('div', { class: 'map-card-actions' },
             h('button', { class: 'map-card-open', type: 'button', 'aria-label': `Open ${stop.name} details`, onClick: () => hooks.actions.openStop(key) }, 'Details'),
+            externalLink('map-card-apple', safeHttpsUrl(stop.appleMapsUrl) || buildAppleMapsUrl(stop.name, c.name, stop.lat, stop.lng), [icon('nav')]),
             externalLink('map-card-go', buildGoogleDirectionsUrl(null, stop, c.name, ''), [icon('directions')])));
+        rec.node.querySelector('.map-card-apple').setAttribute('aria-label', `Open ${stop.name} in Apple Maps`);
         rec.node.querySelector('.map-card-go').setAttribute('aria-label', `Directions to ${stop.name}`);
       }
     );

@@ -3265,6 +3265,251 @@ body[data-booting] .workspace { visibility: hidden; animation: cf-boot-reveal 0s
   margin-bottom: 0;
 }
 
+/* ---------- v32 Full-App Visual & UX Polish (#1-#15) ---------- */
+
+/* #1 Left-edge tier & hike accent stripe */
+.tl-item.tier-must .stop-card { border-left: 3.5px solid var(--accent); }
+.tl-item.tier-cutoff .stop-card { border-left: 3.5px solid var(--cutoff); }
+.tl-item.is-hike:not(.tier-cutoff) .stop-card { border-left: 3.5px solid var(--good); }
+.tl-item.is-done .stop-card { border-left: 3.5px solid var(--line-2); }
+
+/* #2 Period divider icons & subtle timeline spine */
+.tl-period-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.tl-period-icon {
+  width: 13px;
+  height: 13px;
+  color: var(--ink-3);
+}
+
+/* #3 Inline operational micro-pills on stop cards */
+.meta-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  padding: 2px 6px;
+  border-radius: 999px;
+  letter-spacing: 0.01em;
+}
+.meta-pill.tone-good { background: var(--good-soft); color: var(--good); }
+.meta-pill.tone-warn { background: rgba(184, 108, 46, 0.14); color: #8A4B14; }
+.meta-pill.tone-alert { background: var(--cutoff-soft); color: var(--cutoff-ink); }
+.meta-pill.tone-info { background: rgba(40, 77, 117, 0.12); color: #1F456E; }
+[data-theme="dark"] .meta-pill.tone-good { background: rgba(63, 185, 128, 0.16); color: #7AD9AA; }
+[data-theme="dark"] .meta-pill.tone-warn { background: rgba(235, 165, 96, 0.18); color: #F2C38E; }
+[data-theme="dark"] .meta-pill.tone-alert { background: rgba(239, 95, 84, 0.18); color: #FF9C94; }
+[data-theme="dark"] .meta-pill.tone-info { background: rgba(114, 174, 230, 0.18); color: #9AC8F5; }
+
+/* #4 Compact pill-styled transit hop connectors */
+.tl-hop {
+  padding: 3px 0 3px 16px;
+  position: relative;
+}
+.tl-hop::before {
+  content: "";
+  position: absolute;
+  left: 24px;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--line-2);
+}
+.tl-hop .hop-line {
+  position: relative;
+  z-index: 1;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 4px 10px;
+}
+
+/* #5 Auto-collapse completed stops into sleek checked receipts */
+.tl-item.is-done .stop-tip,
+.tl-item.is-done .stop-rain,
+.tl-item.is-done .stop-meta,
+.tl-item.is-done .stop-thumb {
+  display: none !important;
+}
+.tl-item.is-done .stop-card {
+  opacity: 0.72;
+  background: var(--surface-2);
+}
+.tl-item.is-done .stop-name {
+  text-decoration: line-through;
+  text-decoration-color: var(--ink-4);
+  color: var(--ink-3);
+}
+
+/* #7 Compact single-row phone topbar polish */
+@media (max-width: 520px) {
+  .top-actions { gap: 4px; }
+  .city-title { font-size: 1.32rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 46vw; }
+  .mode-badge { font-size: 9.5px; padding: 1px 6px; }
+}
+
+/* #9 2-Column Editorial Bento Facts Grid in Detail Sheet */
+.facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.facts .fact {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  padding: 9px 10px;
+}
+.facts .fact:has(.fact-link),
+.facts .fact.tone-alert {
+  grid-column: 1 / -1;
+}
+@media (max-width: 350px) {
+  .facts { grid-template-columns: 1fr; }
+}
+
+/* #10 Editorial Must-See / Order & Warning-Tinted Dissent Callouts */
+.note-block.tone-order {
+  border-left: 3px solid var(--accent);
+  background: var(--surface-2);
+  border-radius: var(--r-sm);
+  padding: 12px 14px;
+}
+.quote-block.is-warning {
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in oklab, var(--accent) 28%, transparent);
+  border-left: 3.5px solid var(--accent);
+  border-radius: var(--r-sm);
+  padding: 11px 13px;
+}
+.quote-block.is-warning figcaption {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent-ink);
+  font-weight: 700;
+}
+[data-theme="dark"] .quote-block.is-warning figcaption { color: #F08A74; }
+
+/* #11 Cleaner pill Swap CTA & Simple highlight on Backup Drawer */
+.alt-swap {
+  border-radius: 999px;
+  font-weight: 600;
+}
+.alt.is-simple {
+  border-color: color-mix(in oklab, var(--good) 38%, transparent);
+}
+
+/* #12 Category-Colored Map Pins with White Halo */
+.cf-pin .cf-pin-head {
+  box-shadow: 0 0 0 2px #FFFFFF, 0 4px 10px rgba(0, 0, 0, 0.28);
+  transition: transform 0.18s var(--ease-out);
+}
+.cf-pin-host.is-selected .cf-pin-head {
+  transform: scale(1.18);
+  box-shadow: 0 0 0 2.5px #FFFFFF, 0 0 0 5px var(--accent), 0 6px 14px rgba(0, 0, 0, 0.34);
+}
+.cf-pin.pin-tone-hike .cf-pin-head,
+.cf-pin.pin-tone-trail .cf-pin-head,
+.cf-pin.pin-tone-walk .cf-pin-head { background: #1B6B4A; }
+.cf-pin.pin-tone-food .cf-pin-head { background: #B8432E; }
+.cf-pin.pin-tone-coffee .cf-pin-head { background: #6B4423; }
+.cf-pin.pin-tone-art .cf-pin-head { background: #5E3A7A; }
+.cf-pin.pin-tone-base .cf-pin-head,
+.cf-pin.pin-tone-transit .cf-pin-head { background: #284D75; }
+
+/* #13 Route Direction Chevrons */
+.route-chevron-host { background: transparent; border: 0; pointer-events: none; }
+.route-chevron {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1.5px solid var(--ink-2);
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 14px;
+  text-align: center;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+}
+.route-chevron.mode-train, .route-chevron.mode-car {
+  border-color: #284D75;
+  color: #284D75;
+}
+
+/* #14 Snap-Scroll Floating Map Cards + 1-Tap Apple Maps Button */
+#map-carousel {
+  scroll-snap-type: x mandatory;
+}
+.map-card {
+  scroll-snap-align: center;
+}
+.map-card.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), var(--shadow-md);
+}
+.map-card-apple {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  text-decoration: none;
+}
+
+/* #15 Visual Multi-City Journey Rail & Red-Tinted Verified Skips */
+.route-group {
+  position: relative;
+}
+.route-group::before {
+  content: "";
+  position: absolute;
+  left: 19px;
+  top: 20px;
+  bottom: 20px;
+  width: 2px;
+  background: var(--line-2);
+  pointer-events: none;
+}
+.route-row .route-dot {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.route-row.is-past .route-dot {
+  width: 16px;
+  height: 16px;
+  background: var(--good-soft);
+  color: var(--good);
+  border: 1.5px solid var(--good);
+}
+.route-row.is-past .route-dot svg { width: 10px; height: 10px; }
+.route-row.is-now .route-dot {
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+.overview-alert p {
+  margin: 0 0 8px;
+  line-height: 1.48;
+}
+.overview-alert p:last-child { margin-bottom: 0; }
+.skip-item {
+  background: var(--cutoff-soft);
+  border: 1px solid color-mix(in oklab, var(--cutoff) 22%, transparent);
+  border-radius: var(--r-sm);
+  padding: 9px 11px;
+}
+
 /* ---------- High Contrast Mode ---------- */
 
 @media (forced-colors: active) {
