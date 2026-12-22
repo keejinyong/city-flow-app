@@ -80,7 +80,7 @@ export function buildCheckpointsGpx(title, checkpoints) {
     const desc = [cp.time, cp.dist, cp.elev, cp.note].filter(Boolean).join(' · ');
     return `  <wpt lat="${cp.lat.toFixed(5)}" lon="${cp.lng.toFixed(5)}">${eleTag}<name>${xmlEscape(`${cp.time} ${cp.name}`)}</name><desc>${xmlEscape(desc)}</desc></wpt>`;
   }).join('\n');
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="City Flow PWA" xmlns="http://www.topografix.com/GPX/1/1">\n  <metadata><name>${xmlEscape(title || 'Hike Checkpoints')}</name></metadata>\n${wpts}\n</gpx>\n`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="City Flow PWA" xmlns="http://www.topografix.com/GPX/1/1">\n  <metadata><name>${xmlEscape(title || 'Hike checkpoints')}</name></metadata>\n${wpts}\n</gpx>\n`;
 }
 
 
@@ -110,15 +110,15 @@ export function extractCriticalFacts(stop, hasSubStops) {
     // Cluster-level critical info only: hard cluster cutoff, tax rules, or explicit closed-venue heads-up
     const cutoffM = notes.match(/\b(before\s+\d{1,2}:\d{2}[^.;)]*|closes\s+\d{1,2}:\d{2}\s*sharp)/i);
     if (cutoffM) {
-      facts.push({ label: 'Hard Cutoff', value: cutoffM[1].trim(), tone: 'alert' });
+      facts.push({ label: 'Cutoff', value: cutoffM[1].trim(), tone: 'alert' });
     }
     const taxM = notes.match(/NYC\s+tax\s+rule:\s*([^\n]+?)(?:\.(?:\s|$)|$)/i);
     if (taxM) {
-      facts.push({ label: 'NYC Tax Rule', value: taxM[1].trim(), tone: 'good' });
+      facts.push({ label: 'NYC tax', value: taxM[1].trim(), tone: 'good' });
     }
     const noteClosedM = notes.match(/note\s+([^.)]+closed[^.)]*)/i);
     if (noteClosedM) {
-      facts.push({ label: 'Heads Up', value: noteClosedM[1].trim(), tone: 'alert' });
+      facts.push({ label: 'Heads up', value: noteClosedM[1].trim(), tone: 'alert' });
     }
     return facts.slice(0, 3);
   }
@@ -134,7 +134,7 @@ export function extractCriticalFacts(stop, hasSubStops) {
   if (cutoffMatches.length) {
     const val = cutoffMatches.join(' · ');
     const isAlert = /closed|skips|sharp|cutoff|leave\s+\d|departs\s+\d|closes\s+\d/i.test(val) || stop.tier === 'Cutoff';
-    facts.push({ label: isAlert ? 'Hours & Cutoff' : 'Hours', value: val, tone: isAlert ? 'alert' : '' });
+    facts.push({ label: isAlert ? 'Hours and cutoff' : 'Hours', value: val, tone: isAlert ? 'alert' : '' });
   }
 
   const priceParts = [];
@@ -151,7 +151,7 @@ export function extractCriticalFacts(stop, hasSubStops) {
     });
   }
   if (priceParts.length) {
-    facts.push({ label: 'Cost / Fee', value: priceParts.join(' · '), tone: /^FREE$/i.test(priceParts[0]) ? 'good' : '' });
+    facts.push({ label: 'Cost', value: priceParts.join(' · '), tone: /^FREE$/i.test(priceParts[0]) ? 'good' : '' });
   }
 
   const gradeParts = [];
@@ -160,7 +160,7 @@ export function extractCriticalFacts(stop, hasSubStops) {
   const starM = combined.match(/\b(\d\.\d\*)/);
   if (starM) gradeParts.push(`Google ${starM[1]}`);
   if (gradeParts.length) {
-    facts.push({ label: 'Verified Check', value: gradeParts.join(' · '), tone: 'good' });
+    facts.push({ label: 'Rating and grade', value: gradeParts.join(' · '), tone: 'good' });
   }
 
   const addrM = notes.match(/\b(\d{1,4}\s+(?:[EWNS]\.?\s+)?[A-Z][a-zA-Z0-9.'-]+(?:\s+[A-Z][a-zA-Z0-9.'-]+){0,2}\s+(?:St|Ave|Pl|Place|Sq|Rd|Blvd|Way|Ln|Dr|Broadway)\b(?:\s+\d+)?)/);
@@ -169,7 +169,7 @@ export function extractCriticalFacts(stop, hasSubStops) {
     const parts = [];
     if (addrM) parts.push(addrM[1].trim());
     if (phoneM) parts.push(phoneM[1].trim());
-    facts.push({ label: 'Location / Contact', value: parts.join(' · '), tone: '' });
+    facts.push({ label: 'Address and phone', value: parts.join(' · '), tone: '' });
   }
 
   return facts.slice(0, 4);
@@ -586,9 +586,9 @@ export function parseStructuredPlaceDetails(stop, cityName) {
       } else if ((m = line.match(/^Hours:\s*(.+)$/i))) {
         const val = m[1].trim();
         const isAlert = /closed|sharp|cutoff|skips/i.test(val) || stop.tier === 'Cutoff';
-        result.facts.push({ label: isAlert ? 'Hours & Cutoff' : 'Hours', value: val, tone: isAlert ? 'alert' : '' });
+        result.facts.push({ label: isAlert ? 'Hours and cutoff' : 'Hours', value: val, tone: isAlert ? 'alert' : '' });
       } else if ((m = line.match(/^Cutoff:\s*(.+)$/i))) {
-        result.facts.push({ label: 'Hard Cutoff', value: m[1].trim(), tone: 'alert' });
+        result.facts.push({ label: 'Cutoff', value: m[1].trim(), tone: 'alert' });
       } else if ((m = line.match(/^Address:\s*(.+)$/i))) {
         result.facts.push({ label: 'Address', value: m[1].trim(), tone: '' });
       } else if ((m = line.match(/^(?:Cost|Tax):\s*(.+)$/i))) {
@@ -599,7 +599,7 @@ export function parseStructuredPlaceDetails(stop, cityName) {
           tone: /\bFREE\b|0%\s*tax/i.test(val) ? 'good' : '',
         });
       } else if ((m = line.match(/^Heads up:\s*(.+)$/i))) {
-        result.facts.push({ label: 'Heads Up', value: m[1].trim(), tone: 'alert' });
+        result.facts.push({ label: 'Heads up', value: m[1].trim(), tone: 'alert' });
       } else if ((m = line.match(/^(What to order|What to look for|Must see):\s*(.+)$/i))) {
         result.orderTitle = m[1].trim();
         result.orderText = m[2].trim();
@@ -665,7 +665,7 @@ export function getDayPeriod(timeStr) {
 }
 
 export function dayTimeSpan(stops) {
-  if (!Array.isArray(stops) || !stops.length) return 'Day Guide';
+  if (!Array.isArray(stops) || !stops.length) return 'No times yet';
   const times = [];
   stops.forEach((s) => {
     const matches = String(s.time || '').match(/\d{1,2}:\d{2}/g);
@@ -862,7 +862,7 @@ export function factIcon(label) {
   if (l.includes('cutoff') || l.includes('heads')) return 'alert';
   if (l.includes('hour')) return 'clock';
   if (l.includes('cost') || l.includes('tax') || l.includes('fee')) return 'ticket';
-  if (l.includes('verified')) return 'shield';
+  if (l.includes('grade')) return 'shield';
   return 'pin';
 }
 
@@ -1055,7 +1055,7 @@ export function parseOrderItems(raw) {
       working = working.replace(parenSkipM[0], '').replace(/\s{2,}/g, ' ').trim();
       const skipBody = parenSkipM[1].replace(/^skip\s+(?:the\s+)?/i, '').trim();
       if (skipBody) {
-        items.push({ name: skipBody.charAt(0).toUpperCase() + skipBody.slice(1), why: 'Better skipped here', price: '', kind: 'skip' });
+        items.push({ name: skipBody.charAt(0).toUpperCase() + skipBody.slice(1), why: 'Not worth it here', price: '', kind: 'skip' });
       }
     }
 
