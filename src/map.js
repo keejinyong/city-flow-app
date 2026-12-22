@@ -292,7 +292,8 @@ export function viewMap() {
         const shifted = m.unproject(pt, zoom);
         target = [shifted.lat, shifted.lng];
       }
-      if (S.reducedMotion.peek()) m.setView(target, zoom);
+      const size = m.getSize();
+      if (S.reducedMotion.peek() || !size.x || !size.y) m.setView(target, zoom, { animate: false });
       else m.flyTo(target, zoom, { duration: 0.55 });
     });
   });
