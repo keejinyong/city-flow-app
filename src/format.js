@@ -236,6 +236,49 @@ export function placeUrl(stop, cityName) {
 }
 
 
+const RAIN_LEVEL_LABELS = {
+  dry: 'Dry',
+  drizzle: 'Drizzle',
+  wet: 'Rain',
+  rain: 'Rain',
+  heavy: 'Heavy',
+  snow: 'Rain/Snow',
+};
+
+export function parseRainTimeline(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return [];
+  return text
+    .split(/\s*\|\s*/)
+    .map((part) => {
+      const bits = part.split(':').map((b) => b.trim());
+      if (bits.length < 2) return null;
+      const rangeRaw = bits[0];
+      const levelRaw = bits[1].toLowerCase();
+      const detail = bits.slice(2).join(':').trim();
+      const rm = rangeRaw.match(/^(\d{1,2})(?::\d{2})?\s*[-–]\s*(\d{1,2})(?::\d{2})?$/);
+      const startHour = rm ? Number(rm[1]) : null;
+      const endHour = rm ? Number(rm[2]) : null;
+      const spanHours = Number.isFinite(startHour) && Number.isFinite(endHour) && endHour > startHour
+        ? endHour - startHour
+        : 3;
+      const level = levelRaw === 'rain' ? 'wet' : (RAIN_LEVEL_LABELS[levelRaw] ? levelRaw : 'drizzle');
+      const range = rm
+        ? `${String(startHour).padStart(2, '0')}–${String(endHour).padStart(2, '0')}`
+        : rangeRaw;
+      return {
+        range,
+        startHour,
+        endHour,
+        spanHours,
+        level,
+        label: RAIN_LEVEL_LABELS[level] || 'Rain',
+        detail,
+      };
+    })
+    .filter(Boolean);
+}
+
 export function parseStructuredPlaceDetails(stop, cityName) {
   const raw = CityAlternatives.mainNotes(stop.fullNotes).trim();
   const result = {
@@ -246,6 +289,7 @@ export function parseStructuredPlaceDetails(stop, cityName) {
     orderText: '',
     communityText: '',
     gettingHere: '',
+    rainTimeline: null, // { segments: [...], dryBag: '' }
     subStops: [],
     photos: [],
     logistics: '',
@@ -255,7 +299,7 @@ export function parseStructuredPlaceDetails(stop, cityName) {
 
   const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const hasLabeledLines = lines.some((l) =>
-    /^(Google|Reviews|Address|Hours|Cutoff|Cost|Tax|Heads up|What to order|What to look for|Must see|Community|Getting here|Logistics|Stops|Photos):/i.test(l)
+    /^(Google|Reviews|Address|Hours|Cutoff|Cost|Tax|Heads up|What to order|What to look for|Must see|Community|Getting here|Logistics|Stops|Photos|Rain timeline|Dry bag):/i.test(l)
   );
 
   if (hasLabeledLines) {
@@ -356,6 +400,15 @@ export function parseStructuredPlaceDetails(stop, cityName) {
         result.communityText = m[1].trim();
       } else if ((m = line.match(/^Getting here:\s*(.+)$/i))) {
         result.gettingHere = m[1].trim();
+      } else if ((m = line.match(/^Rain timeline:\s*(.+)$/i))) {
+        const segments = parseRainTimeline(m[1].trim());
+        if (segments.length) {
+          if (!result.rainTimeline) result.rainTimeline = { segments: [], dryBag: '' };
+          result.rainTimeline.segments = segments;
+        }
+      } else if ((m = line.match(/^Dry bag:\s*(.+)$/i))) {
+        if (!result.rainTimeline) result.rainTimeline = { segments: [], dryBag: '' };
+        result.rainTimeline.dryBag = m[1].trim();
       } else if ((m = line.match(/^Logistics:\s*(.+)$/i))) {
         extraNotes.push(m[1].trim());
       } else {
