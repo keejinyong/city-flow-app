@@ -18,7 +18,7 @@ node tests/smoke.mjs
 To iterate quickly on one module, run a single test file (for example `node --test tests/schedule.test.mjs`). `tests/smoke.mjs` requires local Chrome or Chromium (`CHROME_BIN`, `google-chrome`, or `chromium`).
 
 ## Hard Invariants
-- **Shared GitHub Pages origin with `weather`:** Both apps share Cache Storage and the 5 MB `localStorage` quota. In `sw.js`, delete only caches starting with `CACHE_PREFIX` (`city-flow-shell-`). Never clear all caches.
+- **Shared GitHub Pages origin with `weather` and `w-trek-guide`:** These apps share Cache Storage and the 5 MB `localStorage` quota on `keejinyong.github.io`. In `sw.js`, delete only caches starting with `CACHE_PREFIX` (`city-flow-shell-`). Never clear all caches.
 - **Service worker deploys:** Whenever adding, removing, or modifying shell files (`.html`, `.css`, `.js`, fonts, Leaflet assets), update `SHELL_ASSETS` and increment `CACHE_NAME` in `sw.js`.
 - **No build step or runtime CDNs:** Keep all JS as native browser ES modules / UMD and keep Leaflet and fonts self-hosted under `vendor/` so offline cold starts work cleanly.
 - **Public repository privacy:** Never commit unencrypted personal trip data, passkeys, Apps Script web app URLs, or personal traveller/partner/host names in code, demo data, or UI copy.
