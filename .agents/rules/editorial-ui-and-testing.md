@@ -1,6 +1,6 @@
 ---
 trigger: glob
-globs: "styles.css, index.html, src/*.js, tests/*.mjs"
+globs: "**/city-flow-app/styles.css, **/city-flow-app/index.html, **/city-flow-app/src/*.js, **/city-flow-app/tests/*.mjs"
 description: "Maintain City Flow's Editorial Travel Guide visual system, responsive layout stability, and test hygiene."
 ---
 # City Flow Editorial UI & Testing Rules
