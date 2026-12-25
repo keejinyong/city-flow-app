@@ -151,7 +151,7 @@ function resolveYear(month, day, explicitYear, cityYears, cityMonths, tripContex
   if (years.length === 1) {
     const y = years[0];
     if (cityCrossesYear) {
-      // Single year at the end of a Dec-Jan range (e.g. "29 Dec - 5 Jan 2027") belongs to Jan.
+      // Single year at the end of a Dec-Jan range (e.g. "28 Dec - 4 Jan 2031") belongs to Jan.
       return month >= 9 ? y - 1 : y;
     }
     return y;
@@ -218,7 +218,7 @@ export function parseDateRangeBounds(dateRange, refDate, tripContext) {
   if (!s) return null;
   const years = extractYears(s);
 
-  // Match same-month range first, e.g. "Thu 17 - Fri 18 Dec 2026" or "12–13 Dec 2026"
+  // Match same-month range first, e.g. "Thu 14 - Fri 15 Dec 2030" or "12–13 Dec 2030"
   const sameM = s.match(SAME_MONTH_RANGE_RE);
   if (sameM) {
     const month = MONTH_INDEX[sameM[3].toLowerCase()];
@@ -346,7 +346,7 @@ export function classifyCityStatus(city, now, tripContext) {
 }
 
 // Score how well a city matches the current time of day when two cities share today's date
-// (e.g. morning bus out of Puerto Natales, afternoon arrival in Punta Arenas).
+// (e.g. morning train out of Kyoto, afternoon arrival in Osaka).
 function scoreCityAtTime(city, dayIdx, nowMins) {
   const day = city && Array.isArray(city.days) ? city.days[dayIdx] : null;
   const stops = (day && Array.isArray(day.stops)) ? day.stops : [];
@@ -505,7 +505,7 @@ function dayEarliestMinutes(day) {
 }
 
 // Find any other city that also has stops scheduled on the exact same calendar date
-// (travel / split-base transition days like Thu 17 Dec in Puerto Natales + Punta Arenas).
+// (travel / split-base transition days like Thu 17 Dec in Kyoto + Osaka).
 export function findSameDayPeerCities(cities, cityIdx, dayIdx, now) {
   const list = Array.isArray(cities) ? cities : [];
   const curCity = list[cityIdx];
