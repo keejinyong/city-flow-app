@@ -75,3 +75,63 @@ test('gzip decompression bomb exceeds 2 MB cap and is rejected by decodePreviewP
     /exceeds maximum allowed size/
   );
 });
+
+test('decryptBundle supports both v1 raw JSON and v2 gzip-before-encrypt bundles, rejecting unknown encodings', async () => {
+  const crypto = await import('node:crypto');
+  const syncSrc = fs.readFileSync(path.join(ROOT, 'src/sync.js'), 'utf8');
+  assert.match(syncSrc, /MAX_BUNDLE_DECOMPRESSED_BYTES = 16 \* 1024 \* 1024/);
+  const helperMatch = syncSrc.match(/async function readStreamTextWithLimit\([\s\S]*?\n\}/);
+  const decryptMatch = syncSrc.match(/export async function decryptBundle\([\s\S]*?\n\}/);
+  assert.ok(helperMatch && decryptMatch, 'decryptBundle and readStreamTextWithLimit must exist in src/sync.js');
+
+  const base64UrlToBytes = (s) => {
+    const b64 = String(s).replace(/-/g, '+').replace(/_/g, '/');
+    return Uint8Array.from(Buffer.from(b64 + '='.repeat((4 - (b64.length % 4)) % 4), 'base64'));
+  };
+  const base64ToBytes = (s) => Uint8Array.from(Buffer.from(s, 'base64'));
+  const decryptBundle = new Function(
+    'window',
+    'base64UrlToBytes',
+    'base64ToBytes',
+    'MAX_BUNDLE_DECOMPRESSED_BYTES',
+    `${helperMatch[0]}\n${decryptMatch[0].replace(/^export /, '')}\nreturn decryptBundle;`
+  )({ crypto: crypto.webcrypto }, base64UrlToBytes, base64ToBytes, 16 * 1024 * 1024);
+
+  const keyBuf = crypto.randomBytes(32);
+  const keyB64Url = keyBuf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const sample = { updatedAt: '2026-12-25T00:00:00Z', cities: [{ name: 'Lima', days: [] }] };
+
+  const encryptBytes = (buf) => {
+    const iv = crypto.randomBytes(12);
+    const c = crypto.createCipheriv('aes-256-gcm', keyBuf, iv);
+    const ct = Buffer.concat([c.update(buf), c.final(), c.getAuthTag()]);
+    return { iv: iv.toString('base64'), ct: ct.toString('base64') };
+  };
+
+  // v1 uncompressed
+  const v1 = Object.assign({ v: 1, alg: 'AES-GCM' }, encryptBytes(Buffer.from(JSON.stringify(sample), 'utf8')));
+  assert.deepEqual(await decryptBundle(v1, keyB64Url), sample);
+
+  // v2 gzip-before-encrypt
+  const v2 = Object.assign(
+    { v: 2, alg: 'AES-GCM', enc: 'gzip' },
+    encryptBytes(zlib.gzipSync(Buffer.from(JSON.stringify(sample), 'utf8')))
+  );
+  assert.deepEqual(await decryptBundle(v2, keyB64Url), sample);
+
+  // Unsupported encoding fails loudly
+  const badEnc = Object.assign({ v: 2, alg: 'AES-GCM', enc: 'brotli' }, encryptBytes(Buffer.from('{}', 'utf8')));
+  await assert.rejects(() => decryptBundle(badEnc, keyB64Url), /Unsupported trip bundle encoding/);
+});
+
+test('Every file listed in sw.js SHELL_ASSETS exists on disk', () => {
+  const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+  const m = swSrc.match(/const SHELL_ASSETS = \[([\s\S]*?)\];/);
+  assert.ok(m, 'SHELL_ASSETS must be defined in sw.js');
+  const assets = [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
+  assert.ok(assets.length > 10, 'SHELL_ASSETS should contain app shell files');
+  for (const rel of assets) {
+    const target = rel === './' ? 'index.html' : rel.replace(/^\.\//, '');
+    assert.ok(fs.existsSync(path.join(ROOT, target)), `Missing SHELL_ASSETS file: ${rel}`);
+  }
+});

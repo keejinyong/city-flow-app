@@ -6,7 +6,7 @@ Responsive, offline-first Wanderlog-style day-by-day travel itinerary PWA for iP
 - **Entry & UI:** `index.html`, `styles.css` (Editorial Travel Guide design system), `manifest.webmanifest`, `sw.js`.
 - **Native ES modules (`src/`):** `main.js` (bootstrap), `store.js` (state & local persistence), `schedule.js` (chronological sorting & auto-today selection), `format.js` (notes/markdown formatting), `sync.js` (AES-256-GCM decrypt & Google Apps Script two-way sync), `timeline.js`, `map.js` (self-hosted Leaflet), `modals.js`, `demo.js`, `dom.js`.
 - **Shared UMD/core logic:** `reactive.js` (signals), `geo.js` (Haversine & leg estimation), `alternatives.js` (backup ranking & swap), `place-planner.js` (Smart Add Place), `place-lookup.js` (OSM / optional Maps lookup).
-- **Data & vendor:** `data.enc.json` (AES-256-GCM encrypted trip bundle), `vendor/leaflet/`, `vendor/fonts/` (Newsreader, Bricolage Grotesque).
+- **Data & vendor:** `data.enc.json` (AES-256-GCM encrypted trip bundle), `vendor/leaflet/`, `vendor/fonts/` (Newsreader).
 
 ## Required Verification Commands
 Run these after code edits (identical to `.github/workflows/ci.yml`):

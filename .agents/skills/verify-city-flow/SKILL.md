@@ -1,5 +1,5 @@
 ---
-name: verify
+name: verify-city-flow
 description: "Adversarially verify changes in city-flow-app by running JS syntax checks, unit tests, headless Chrome smoke.mjs, and offline/cache/mobile edge-case probes before shipping. Use before committing or opening a PR for functional changes, not for docs-only edits."
 ---
 # Verify `city-flow-app` End-to-End
