@@ -17,6 +17,19 @@ export function safeHttpsUrl(raw) {
   }
 }
 
+export function safeAppsScriptUrl(raw) {
+  const clean = safeHttpsUrl(raw);
+  if (!clean) return '';
+  try {
+    const parsed = new URL(clean);
+    if (parsed.hostname !== 'script.google.com') return '';
+    if (!/^\/macros\/(?:u\/\d+\/)?s\/[A-Za-z0-9_-]{16,200}\/exec$/.test(parsed.pathname)) return '';
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch (_err) {
+    return '';
+  }
+}
+
 export function buildGoogleMapsUrl(name, city) {
   const q = [name || '', city || ''].join(' ').trim();
   return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(q);

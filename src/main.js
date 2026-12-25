@@ -10,7 +10,7 @@ import {
   sortStopsChronologically, pickDefaultDayIndex, setPayloadWithSchedule,
   showToast, setSyncIndicator, rekeyStop, resetSelection, syncTopbarHeightVar,
 } from './store.js';
-import { safeHttpsUrl, parseOptionalCoord, dayParts, cityLabel } from './format.js';
+import { safeHttpsUrl, safeAppsScriptUrl, parseOptionalCoord, dayParts, cityLabel } from './format.js';
 import {
   isStandalonePwa, loadStoredConfig, saveStoredConfig,
   extractBundleKey, extractPartnerLink,
@@ -878,9 +878,9 @@ function wireEvents() {
   });
 
   $('copy-partner-link-btn').addEventListener('click', async () => {
-    const apiUrl = safeHttpsUrl($('conn-api-url').value);
+    const apiUrl = safeAppsScriptUrl($('conn-api-url').value);
     if (!apiUrl) {
-      showToast('Paste your Apps Script link first', 'err');
+      showToast('Paste a valid Google Apps Script /exec link first', 'err');
       return;
     }
     const ok = await copyTextSafe(buildPartnerShareUrl(apiUrl, $('conn-access-key').value || ''));
@@ -888,9 +888,9 @@ function wireEvents() {
   });
 
   $('copy-weather-sync-link-btn').addEventListener('click', async () => {
-    const apiUrl = safeHttpsUrl($('conn-api-url').value);
+    const apiUrl = safeAppsScriptUrl($('conn-api-url').value);
     if (!apiUrl) {
-      showToast('Paste your Apps Script link first', 'err');
+      showToast('Paste a valid Google Apps Script /exec link first', 'err');
       return;
     }
     const ok = await copyTextSafe(buildWeatherSheetSyncUrl(apiUrl, $('conn-access-key').value || ''));
@@ -899,9 +899,9 @@ function wireEvents() {
 
   $('connect-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const cleanUrl = safeHttpsUrl($('conn-api-url').value.trim());
+    const cleanUrl = safeAppsScriptUrl($('conn-api-url').value.trim());
     if (!cleanUrl) {
-      showToast('Apps Script link must start with https://', 'err');
+      showToast('Link must be a Google Apps Script web app URL (https://script.google.com/macros/s/.../exec)', 'err');
       return;
     }
     batch(() => {

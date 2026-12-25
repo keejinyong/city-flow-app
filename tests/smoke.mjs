@@ -695,9 +695,74 @@ async function run() {
     await evalJs(`document.getElementById('close-detail-drawer').click()`);
     await waitFor(`document.getElementById('stop-detail-drawer')?.dataset.open === 'false'`);
 
+    // 10. Adversarial security checks: XSS payload in #preview=gz: route tooltip renders as plain text
+    //     (never HTML), and #api=https://evil.example/... cannot hijack or overwrite a saved session.
+    const xssPayload = {
+      cities: [{
+        name: 'SafeTest',
+        dateRange: 'Sample route',
+        days: [{
+          label: 'Day 1',
+          stops: [
+            {
+              row: 1,
+              time: '09:00',
+              name: '<img src=x onerror="window.__xss=1">',
+              tier: '#1 Must',
+              tag: 'Coffee',
+              quickTip: '<b>tip</b>',
+              lat: 35.0,
+              lng: 135.75,
+              transitNext: '<svg onload="window.__xss=2">Walk 5m',
+            },
+            {
+              row: 2,
+              time: '10:00',
+              name: 'Second Stop',
+              tier: '#2 Top',
+              tag: 'Art',
+              lat: 35.005,
+              lng: 135.755,
+            },
+          ],
+        }],
+      }],
+    };
+    const xssGz = zlib.gzipSync(Buffer.from(JSON.stringify(xssPayload), 'utf8'));
+    const xssToken = `gz:${xssGz.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 1280,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await cdp.send('Page.navigate', { url: 'about:blank' });
+    await cdp.send('Page.navigate', { url: `${baseUrl}/#preview=${xssToken}` });
+    await waitFor(`document.getElementById('brand-title')?.textContent?.trim() === 'SafeTest'`);
+    const xssCheck = await evalJs(`({
+      xssTriggered: Boolean(window.__xss),
+      injectedImgs: document.querySelectorAll('#map img[src="x"], .leaflet-tooltip img[src="x"]').length,
+      stopText: document.querySelector('.tl-item .stop-name')?.textContent?.trim(),
+    })`);
+    assert.equal(xssCheck.xssTriggered, false, 'XSS payload must never execute');
+    assert.equal(xssCheck.injectedImgs, 0, 'XSS <img> tag must never be parsed into DOM');
+    assert.equal(xssCheck.stopText, '<img src=x onerror="window.__xss=1">');
+
+    // Evil #api= URL must be rejected and must not wipe the saved passkey from step 7
+    const keyBeforeHijack = await evalJs(`localStorage.getItem('cityflow_bundle_key_v1')`);
+    await cdp.send('Page.navigate', { url: 'about:blank' });
+    await cdp.send('Page.navigate', { url: `${baseUrl}/#api=${encodeURIComponent('https://evil.example/macros/s/fake/exec')}&k=stolen` });
+    await waitFor(`window.location.hash === '' && document.getElementById('brand-title')?.textContent?.trim() !== ''`);
+    const afterHijack = await evalJs(`({
+      apiCfg: localStorage.getItem('cityflow_api_config'),
+      lsKey: localStorage.getItem('cityflow_bundle_key_v1'),
+    })`);
+    assert.equal(afterHijack.apiCfg, null, 'Evil API host must never be persisted');
+    assert.equal(afterHijack.lsKey, keyBeforeHijack, 'Rejected hijack link must not wipe saved passkey');
+
     assert.deepEqual(errors, [], `Browser errors detected:\n${errors.join('\n')}`);
     console.log(
-      `PASS smoke: ${demoState.title} (${demoState.stops.length} stops, reorder+Undo ok, Leaflet pins ok, #preview=gz ok, PWA cookie handoff + paste unlock ok, multi-city sort/today/check/search/route ok, mobile scaling ok, detail fit ok, CLS ${demoState.cls.toFixed(4)})`
+      `PASS smoke: ${demoState.title} (${demoState.stops.length} stops, reorder+Undo ok, Leaflet pins ok, #preview=gz ok, PWA cookie handoff + paste unlock ok, multi-city sort/today/check/search/route ok, mobile scaling ok, detail fit ok, XSS+CSP+hijack checks ok, CLS ${demoState.cls.toFixed(4)})`
     );
   } finally {
     cdp.close();

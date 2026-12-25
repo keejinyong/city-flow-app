@@ -116,6 +116,16 @@ const lightboxState = {
   stopName: '',
 };
 
+function safeImageHttpsUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  try {
+    const u = new URL(raw.trim());
+    return u.protocol === 'https:' ? u.toString() : '';
+  } catch (_err) {
+    return '';
+  }
+}
+
 function renderLightboxSlide() {
   const img = document.getElementById('lightbox-img');
   const tag = document.getElementById('lightbox-tag');
@@ -123,8 +133,9 @@ function renderLightboxSlide() {
   const caption = document.getElementById('lightbox-caption');
   const controls = document.getElementById('lightbox-controls');
   const p = lightboxState.photos[lightboxState.index];
-  if (!img || !p) return;
-  img.src = p.url;
+  const safeSrc = p ? safeImageHttpsUrl(p.url) : '';
+  if (!img || !p || !safeSrc) return;
+  img.src = safeSrc;
   img.alt = p.caption || `${lightboxState.stopName} photo`;
   if (tag) tag.textContent = p.tag || 'Photo';
   if (counter) counter.textContent = `${lightboxState.index + 1} / ${lightboxState.photos.length}`;
@@ -134,9 +145,10 @@ function renderLightboxSlide() {
 
 export function openPhotoLightbox(photos, index, stopName) {
   const dlg = document.getElementById('photo-lightbox');
-  if (!dlg || !Array.isArray(photos) || !photos.length) return;
-  lightboxState.photos = photos;
-  lightboxState.index = Math.max(0, Math.min(index || 0, photos.length - 1));
+  const safePhotos = Array.isArray(photos) ? photos.filter((p) => p && safeImageHttpsUrl(p.url)) : [];
+  if (!dlg || !safePhotos.length) return;
+  lightboxState.photos = safePhotos;
+  lightboxState.index = Math.max(0, Math.min(index || 0, safePhotos.length - 1));
   lightboxState.stopName = stopName || '';
   renderLightboxSlide();
   if (typeof dlg.showModal === 'function') {
@@ -305,6 +317,8 @@ export function buildPhotoGallery(photos, stopName) {
 
   const slides = [];
   livePhotos.forEach((photo, idx) => {
+    const safeSrc = photo ? safeImageHttpsUrl(photo.url) : '';
+    if (!safeSrc) return;
     const slide = el('div', 'photo-slide');
     slide.setAttribute('role', 'group');
     slide.setAttribute('aria-roledescription', 'slide');
@@ -316,7 +330,7 @@ export function buildPhotoGallery(photos, stopName) {
 
     const imgWrap = el('div', 'photo-img-wrap');
     const img = document.createElement('img');
-    img.src = photo.url;
+    img.src = safeSrc;
     img.alt = photo.caption || `${stopName} photo`;
     img.width = 480;
     img.height = 300;

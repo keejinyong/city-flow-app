@@ -4,7 +4,7 @@ import {
   S, ui, hooks, signal, effect, batch, cities, activeCityIdx, city, day, mode,
   hasCoords, stopKey, parseDayDate, parseStartMinutes, splitDayLabel, showToast,
 } from './store.js';
-import { safeHttpsUrl, cleanQuickTip, cityLabel, dayParts, timeParts, tagIcon, tagTone, plural } from './format.js';
+import { safeHttpsUrl, safeAppsScriptUrl, cleanQuickTip, cityLabel, dayParts, timeParts, tagIcon, tagTone, plural } from './format.js';
 import { extractBundleKey, postMutation, persistPatch, logAltOp } from './sync.js';
 import { slotContext } from './timeline.js';
 
@@ -351,7 +351,7 @@ export function viewConnectModal() {
     setHidden(preview, !valid);
   });
   effect(() => {
-    const apiUrl = safeHttpsUrl(connForm.apiUrl());
+    const apiUrl = safeAppsScriptUrl(connForm.apiUrl());
     const key = connForm.accessKey();
     if (apiUrl) setText($('share-preview'), `Sheet connected${key ? ' (passcode included)' : ''}`);
     setHidden($('share-box'), !apiUrl);

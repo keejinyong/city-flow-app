@@ -9,7 +9,7 @@
 // City Flow and Live Weather share one GitHub Pages origin, so they also
 // share Cache Storage. Only ever delete caches with this app's own prefix.
 const CACHE_PREFIX = 'city-flow-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}v40`;
+const CACHE_NAME = `${CACHE_PREFIX}v41`;
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -26,6 +26,7 @@ const SHELL_ASSETS = [
   './place-planner.js',
   './alternatives.js',
   './place-lookup.js',
+  './src/theme-boot.js',
   './src/dom.js',
   './src/demo.js',
   './src/schedule.js',

@@ -30,7 +30,14 @@
     googleLoad = null;
   }
 
+  function isValidGoogleKey(key) {
+    return /^[A-Za-z0-9_-]{20,80}$/.test(String(key || '').trim());
+  }
+
   function loadGoogle(key) {
+    if (!isValidGoogleKey(key)) {
+      return Promise.reject(new Error('Invalid Google Maps API key format'));
+    }
     if (root.google && root.google.maps && root.google.maps.importLibrary) {
       return root.google.maps.importLibrary('places');
     }

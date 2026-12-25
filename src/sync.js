@@ -7,13 +7,16 @@ import {
   sortStopsChronologically, normalizePayloadSchedule, setPayloadWithSchedule,
   showToast, setSyncIndicator, resetSelection,
 } from './store.js';
-import { safeHttpsUrl, buildGoogleMapsUrl, buildAppleMapsUrl, estimateLeg } from './format.js';
+import { safeHttpsUrl, safeAppsScriptUrl, buildGoogleMapsUrl, buildAppleMapsUrl, estimateLeg } from './format.js';
 
 /* ---------- Network ---------- */
 export const SHEET_GET_TIMEOUT_MS = 20000;
 // Saves get longer: cutting a slow write short could make you retry an edit that already landed.
 export const SHEET_POST_TIMEOUT_MS = 30000;
 export const BUNDLE_TIMEOUT_MS = 12000;
+export const MAX_PREVIEW_COMPRESSED_BYTES = 256 * 1024;
+export const MAX_PREVIEW_DECOMPRESSED_BYTES = 2 * 1024 * 1024;
+export const MAX_PREVIEW_JSON_CHARS = 4 * 1024 * 1024;
 
 // Gives up after `ms` across both headers and JSON body so weak hotel or bus
 // Wi-Fi falls back cleanly with no dangling timers.
@@ -93,7 +96,7 @@ function clearCookie(name) {
 function parseConfigJson(raw) {
   if (!raw) return null;
   const parsed = JSON.parse(raw);
-  const safeApi = safeHttpsUrl(parsed && parsed.apiUrl);
+  const safeApi = safeAppsScriptUrl(parsed && parsed.apiUrl);
   if (!safeApi) return null;
   return { apiUrl: safeApi, accessKey: String((parsed && parsed.accessKey) || '') };
 }
@@ -224,7 +227,7 @@ export function extractPartnerLink(rawInput) {
   }
   if (!rawParams) return null;
   const params = new URLSearchParams(rawParams);
-  const cleanApi = safeHttpsUrl(params.get('api') || '');
+  const cleanApi = safeAppsScriptUrl(params.get('api') || '');
   if (!cleanApi) return null;
   return { apiUrl: cleanApi, accessKey: String(params.get('k') || '') };
 }
@@ -473,6 +476,39 @@ export function scrubUrlHash() {
   }
 }
 
+async function readStreamTextWithLimit(stream, maxBytes) {
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try {
+            await reader.cancel();
+          } catch (_err) {
+            // Ignore cancel failure
+          }
+          throw new Error('Preview link exceeds maximum allowed size');
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
 export async function decodePreviewParam(spec) {
   const raw = String(spec || '').trim();
   if (!raw) return null;
@@ -487,12 +523,18 @@ export async function decodePreviewParam(spec) {
     bytes = base64UrlToBytes(raw);
   }
   if (isGzip) {
+    if (bytes.byteLength > MAX_PREVIEW_COMPRESSED_BYTES) {
+      throw new Error('Compressed preview link is too large');
+    }
     if (typeof DecompressionStream === 'undefined') {
       throw new Error('This browser cannot open compressed preview links. Try loading the JSON file instead.');
     }
     const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
-    const text = await new Response(stream).text();
+    const text = await readStreamTextWithLimit(stream, MAX_PREVIEW_DECOMPRESSED_BYTES);
     return JSON.parse(text);
+  }
+  if (bytes.byteLength > MAX_PREVIEW_DECOMPRESSED_BYTES) {
+    throw new Error('Preview link exceeds maximum allowed size');
   }
   return JSON.parse(new TextDecoder().decode(bytes));
 }
@@ -513,6 +555,9 @@ export function applyPreviewPayload(parsed, label) {
 }
 
 export function loadPreviewJsonText(text) {
+  if (typeof text !== 'string' || text.length > MAX_PREVIEW_JSON_CHARS) {
+    throw new Error('Preview file is too large');
+  }
   const parsed = JSON.parse(text);
   const firstName = parsed && Array.isArray(parsed.cities) && parsed.cities[0] && parsed.cities[0].name;
   applyPreviewPayload(parsed, firstName ? `Loaded preview: ${firstName}` : '');
@@ -530,11 +575,17 @@ export function checkHashAutoConnect() {
   const params = new URLSearchParams(rawHash);
   const api = params.get('api');
   const k = params.get('k') || '';
+  const existingApi = (S.config.peek() && S.config.peek().apiUrl) || '';
+  const existingBundleKey = S.bundleKey.peek() || '';
   if (api) {
     scrubUrlHash();
-    const cleanApi = safeHttpsUrl(api);
+    const cleanApi = safeAppsScriptUrl(api);
     if (!cleanApi) {
-      showToast('Sheet link skipped because it does not start with https://', 'err');
+      showToast('Sheet link skipped because it is not a valid Google Apps Script web app URL', 'err');
+      return false;
+    }
+    if ((existingApi && existingApi !== cleanApi) || existingBundleKey) {
+      showToast('Already connected to a trip. Disconnect in Settings before switching links.', 'err');
       return false;
     }
     S.previewMode.set(false);
@@ -545,12 +596,17 @@ export function checkHashAutoConnect() {
   }
   if (k) {
     scrubUrlHash();
-    if (!isValidBundleKey(k)) {
+    const trimmedKey = k.trim();
+    if (!isValidBundleKey(trimmedKey)) {
       showToast('That trip link does not look valid', 'err');
       return false;
     }
+    if (existingApi || (existingBundleKey && existingBundleKey !== trimmedKey)) {
+      showToast('Already connected to a trip. Disconnect in Settings before switching links.', 'err');
+      return false;
+    }
     S.previewMode.set(false);
-    saveStoredBundleKey(k.trim());
+    saveStoredBundleKey(trimmedKey);
     saveStoredConfig('', '');
     showToast('Private trip opened');
     return 'bundle';

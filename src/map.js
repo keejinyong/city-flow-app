@@ -181,7 +181,8 @@ export function viewMap() {
         lineJoin: 'round',
       }).addTo(mapState.routes);
       if (a.transitNext) {
-        line.bindTooltip(`${a.name.split(':')[0]} → ${b.name.split(':')[0]}: ${a.transitNext}`, { sticky: true, direction: 'top', className: 'route-leg-tip' });
+        const tipEl = h('span', null, `${a.name.split(':')[0]} → ${b.name.split(':')[0]}: ${a.transitNext}`);
+        line.bindTooltip(tipEl, { sticky: true, direction: 'top', className: 'route-leg-tip' });
       }
       const midLat = (a.lat + b.lat) / 2;
       const midLng = (a.lng + b.lng) / 2;
