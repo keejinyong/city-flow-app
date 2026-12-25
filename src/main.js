@@ -2,7 +2,7 @@
 import { $, setText, wirePhotoLightbox } from './dom.js';
 import { makeDemoPayload, saveDemoPayload, loadDemoPayload } from './demo.js';
 import {
-  CACHE_KEY, BUNDLE_LOCAL_STORAGE, BUNDLE_DONE_STORAGE, ALT_OPS_STORAGE,
+  BUNDLE_DONE_STORAGE, ALT_OPS_STORAGE,
   COMPACT_HEADER_AFTER_PX, S, ui, hooks, batch, effect, minuteNow,
   cities, activeCityIdx, activeDayIdx, city, day, dayStops, shownStops, mode, live, cityGroups, tripDateContext,
   nextStep, prevStep,
@@ -14,7 +14,8 @@ import { safeHttpsUrl, safeAppsScriptUrl, parseOptionalCoord, dayParts, cityLabe
 import {
   isStandalonePwa, loadStoredConfig, saveStoredConfig,
   extractBundleKey, extractPartnerLink,
-  loadStoredBundleKey, saveStoredBundleKey, loadBundleLocal, loadLiveCache,
+  loadStoredBundleKey, saveStoredBundleKey,
+  hydrateTripCaches, loadBundleLocal, clearBundleLocal, loadLiveCache, clearLiveCache,
   decodePreviewParam, applyPreviewPayload, loadPreviewJsonText,
   checkHashAutoConnect, buildPartnerShareUrl, buildMagicLinkUrl,
   buildWeatherSheetSyncUrl, fetchLivePayload, fetchEncryptedBundle,
@@ -866,7 +867,7 @@ function wireEvents() {
   });
 
   $('reset-bundle-local-btn').addEventListener('click', async () => {
-    localStorage.removeItem(BUNDLE_LOCAL_STORAGE);
+    clearBundleLocal();
     localStorage.removeItem(BUNDLE_DONE_STORAGE);
     localStorage.removeItem(ALT_OPS_STORAGE);
     actions.closeModal();
@@ -958,8 +959,8 @@ function wireEvents() {
   });
 
   $('disconnect-btn').addEventListener('click', () => {
-    localStorage.removeItem(CACHE_KEY);
-    localStorage.removeItem(BUNDLE_LOCAL_STORAGE);
+    clearLiveCache();
+    clearBundleLocal();
     localStorage.removeItem(BUNDLE_DONE_STORAGE);
     localStorage.removeItem(ALT_OPS_STORAGE);
     batch(() => {
@@ -1277,6 +1278,7 @@ async function init() {
   }
 
   if (!previewLoaded) {
+    await hydrateTripCaches();
     const m = mode.peek();
     if (m === 'sheet') {
       const cached = loadLiveCache();

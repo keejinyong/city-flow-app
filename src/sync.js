@@ -17,6 +17,142 @@ export const BUNDLE_TIMEOUT_MS = 12000;
 export const MAX_PREVIEW_COMPRESSED_BYTES = 256 * 1024;
 export const MAX_PREVIEW_DECOMPRESSED_BYTES = 2 * 1024 * 1024;
 export const MAX_PREVIEW_JSON_CHARS = 4 * 1024 * 1024;
+export const MAX_BUNDLE_DECOMPRESSED_BYTES = 16 * 1024 * 1024;
+
+// Store large cached trip payloads in IndexedDB rather than localStorage to protect
+// the 5 MB quota shared across keejinyong.github.io PWAs (city-flow-app, weather, w-trek-guide).
+const IDB_NAME = 'cityflow_cache_v1';
+const IDB_STORE = 'kv';
+let idbOpen = null;
+let idbHydrated = false;
+let bundleLocalMem = null;
+let liveCacheMem = null;
+
+function openCacheDb() {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  if (!idbOpen) {
+    idbOpen = new Promise((resolve) => {
+      try {
+        const req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          if (!req.result.objectStoreNames.contains(IDB_STORE)) {
+            req.result.createObjectStore(IDB_STORE);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+        req.onblocked = () => resolve(null);
+      } catch (_err) {
+        resolve(null);
+      }
+    });
+  }
+  return idbOpen;
+}
+
+async function idbGet(key) {
+  const db = await openCacheDb();
+  if (!db) return undefined;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(undefined);
+    } catch (_err) {
+      resolve(undefined);
+    }
+  });
+}
+
+async function idbPut(key, value) {
+  const db = await openCacheDb();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(value, key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    } catch (_err) {
+      resolve(false);
+    }
+  });
+}
+
+async function idbDelete(key) {
+  const db = await openCacheDb();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).delete(key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    } catch (_err) {
+      resolve(false);
+    }
+  });
+}
+
+function readLegacyLocalJson(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_err) {
+    return null;
+  }
+}
+
+export async function hydrateTripCaches() {
+  const [idbBundle, idbLive] = await Promise.all([
+    idbGet(BUNDLE_LOCAL_STORAGE),
+    idbGet(CACHE_KEY),
+  ]);
+  if (idbBundle !== undefined) {
+    bundleLocalMem = idbBundle || null;
+    try {
+      localStorage.removeItem(BUNDLE_LOCAL_STORAGE);
+    } catch (_err) {
+      // Ignore storage cleanup errors
+    }
+  } else {
+    const legacyBundle = readLegacyLocalJson(BUNDLE_LOCAL_STORAGE);
+    if (legacyBundle) {
+      bundleLocalMem = legacyBundle;
+      if (await idbPut(BUNDLE_LOCAL_STORAGE, legacyBundle)) {
+        try {
+          localStorage.removeItem(BUNDLE_LOCAL_STORAGE);
+        } catch (_err) {
+          // Ignore storage cleanup errors
+        }
+      }
+    }
+  }
+  if (idbLive !== undefined) {
+    liveCacheMem = idbLive || null;
+    try {
+      localStorage.removeItem(CACHE_KEY);
+    } catch (_err) {
+      // Ignore storage cleanup errors
+    }
+  } else {
+    const legacyLive = readLegacyLocalJson(CACHE_KEY);
+    if (legacyLive) {
+      liveCacheMem = legacyLive;
+      if (await idbPut(CACHE_KEY, legacyLive)) {
+        try {
+          localStorage.removeItem(CACHE_KEY);
+        } catch (_err) {
+          // Ignore storage cleanup errors
+        }
+      }
+    }
+  }
+  idbHydrated = true;
+}
 
 // Gives up after `ms` across both headers and JSON body so weak hotel or bus
 // Wi-Fi falls back cleanly with no dangling timers.
@@ -298,12 +434,9 @@ export function saveBundleDoneMap(doneMap) {
 }
 
 export function loadBundleLocal() {
-  try {
-    const raw = localStorage.getItem(BUNDLE_LOCAL_STORAGE);
-    return raw ? JSON.parse(raw) : null;
-  } catch (_err) {
-    return null;
-  }
+  if (bundleLocalMem) return bundleLocalMem;
+  if (idbHydrated) return null;
+  return readLegacyLocalJson(BUNDLE_LOCAL_STORAGE);
 }
 
 // Places added on the phone live only in this browser's copy. When a newer
@@ -402,13 +535,33 @@ export function replayAltOps(payload) {
 }
 
 export function saveBundleLocal(baseUpdatedAt, payload) {
+  const record = { baseUpdatedAt: String(baseUpdatedAt || ''), payload };
+  bundleLocalMem = record;
+  void idbPut(BUNDLE_LOCAL_STORAGE, record).then((ok) => {
+    if (bundleLocalMem !== record) return;
+    if (ok) {
+      try {
+        localStorage.removeItem(BUNDLE_LOCAL_STORAGE);
+      } catch (_err) {
+        // Ignore storage cleanup errors
+      }
+    } else {
+      try {
+        localStorage.setItem(BUNDLE_LOCAL_STORAGE, JSON.stringify(record));
+      } catch (_err) {
+        // Ignore storage quota errors
+      }
+    }
+  });
+}
+
+export function clearBundleLocal() {
+  bundleLocalMem = null;
+  void idbDelete(BUNDLE_LOCAL_STORAGE);
   try {
-    localStorage.setItem(
-      BUNDLE_LOCAL_STORAGE,
-      JSON.stringify({ baseUpdatedAt: String(baseUpdatedAt || ''), payload })
-    );
+    localStorage.removeItem(BUNDLE_LOCAL_STORAGE);
   } catch (_err) {
-    // Ignore storage quota errors
+    // Ignore storage cleanup errors
   }
 }
 
@@ -465,6 +618,18 @@ export async function decryptBundle(encObj, keyB64Url) {
     cryptoKey,
     ct
   );
+  const encMode = encObj.enc ? String(encObj.enc).toLowerCase() : '';
+  if (encMode === 'gzip') {
+    if (typeof DecompressionStream === 'undefined') {
+      throw new Error('This browser cannot open compressed trip bundles');
+    }
+    const stream = new Blob([plainBuf]).stream().pipeThrough(new DecompressionStream('gzip'));
+    const text = await readStreamTextWithLimit(stream, MAX_BUNDLE_DECOMPRESSED_BYTES);
+    return JSON.parse(text);
+  }
+  if (encMode) {
+    throw new Error(`Unsupported trip bundle encoding: ${encMode}`);
+  }
   return JSON.parse(new TextDecoder().decode(plainBuf));
 }
 
@@ -703,19 +868,39 @@ export function buildWeatherSheetSyncUrl(apiUrl, accessKey) {
 
 
 export function saveLiveCache(payload) {
-  try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify({ savedAt: new Date().toISOString(), payload }));
-  } catch (_err) {
-    // Ignore storage quota errors
-  }
+  const record = { savedAt: new Date().toISOString(), payload };
+  liveCacheMem = record;
+  void idbPut(CACHE_KEY, record).then((ok) => {
+    if (liveCacheMem !== record) return;
+    if (ok) {
+      try {
+        localStorage.removeItem(CACHE_KEY);
+      } catch (_err) {
+        // Ignore storage cleanup errors
+      }
+    } else {
+      try {
+        localStorage.setItem(CACHE_KEY, JSON.stringify(record));
+      } catch (_err) {
+        // Ignore storage quota errors
+      }
+    }
+  });
 }
 
 export function loadLiveCache() {
+  if (liveCacheMem) return liveCacheMem;
+  if (idbHydrated) return null;
+  return readLegacyLocalJson(CACHE_KEY);
+}
+
+export function clearLiveCache() {
+  liveCacheMem = null;
+  void idbDelete(CACHE_KEY);
   try {
-    const raw = localStorage.getItem(CACHE_KEY);
-    return raw ? JSON.parse(raw) : null;
+    localStorage.removeItem(CACHE_KEY);
   } catch (_err) {
-    return null;
+    // Ignore storage cleanup errors
   }
 }
 

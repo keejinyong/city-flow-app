@@ -353,13 +353,16 @@ function makeEncryptedFixture() {
       },
     ],
   };
+  const gzipped = zlib.gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'));
   const cipher = crypto.createCipheriv('aes-256-gcm', keyBuf, iv);
-  const enc = Buffer.concat([cipher.update(JSON.stringify(payload), 'utf8'), cipher.final()]);
+  const enc = Buffer.concat([cipher.update(gzipped), cipher.final()]);
   const ct = Buffer.concat([enc, cipher.getAuthTag()]);
   return {
     keyB64Url,
     bundleJson: JSON.stringify({
+      v: 2,
       alg: 'AES-GCM',
+      enc: 'gzip',
       iv: iv.toString('base64'),
       ct: ct.toString('base64'),
       updatedAt: payload.updatedAt,
@@ -568,11 +571,29 @@ async function run() {
     await waitFor(`!document.getElementById('magic-preview').hidden`);
     await evalJs(`document.getElementById('unlock-bundle-btn').click()`);
     await waitFor(`document.getElementById('mode-badge')?.textContent?.trim() === 'Private' && document.getElementById('brand-title')?.textContent?.trim() === 'Osaka (Private)'`);
-    const pastedUnlock = await evalJs(`({
-      lsKey: localStorage.getItem('cityflow_bundle_key_v1'),
-      hasCookie: document.cookie.includes('cityflow_bundle_key_v1='),
-    })`);
+    const pastedUnlock = await evalJs(`(async () => {
+      const idbHasBundle = await new Promise((resolve) => {
+        const req = indexedDB.open('cityflow_cache_v1', 1);
+        req.onsuccess = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('kv')) return resolve(false);
+          const tx = db.transaction('kv', 'readonly');
+          const get = tx.objectStore('kv').get('cityflow_bundle_local_v1');
+          get.onsuccess = () => resolve(Boolean(get.result && get.result.payload));
+          get.onerror = () => resolve(false);
+        };
+        req.onerror = () => resolve(false);
+      });
+      return {
+        lsKey: localStorage.getItem('cityflow_bundle_key_v1'),
+        lsBundle: localStorage.getItem('cityflow_bundle_local_v1'),
+        hasCookie: document.cookie.includes('cityflow_bundle_key_v1='),
+        idbHasBundle,
+      };
+    })()`);
     assert.equal(pastedUnlock.lsKey, encFixture.keyB64Url, 'Expected pasted magic link to extract and save passkey');
+    assert.equal(pastedUnlock.lsBundle, null, 'Expected large bundle payload to live in IndexedDB, not localStorage');
+    assert.equal(pastedUnlock.idbHasBundle, true, 'Expected unlocked bundle to persist in IndexedDB cityflow_cache_v1');
     assert.equal(pastedUnlock.hasCookie, false, 'Expected standalone unlock not to leave a cookie behind');
     if (standaloneScript && standaloneScript.identifier) {
       await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: standaloneScript.identifier });
